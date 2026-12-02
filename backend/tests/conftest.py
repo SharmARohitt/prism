@@ -16,10 +16,16 @@ from httpx import ASGITransport, AsyncClient
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Set test environment BEFORE importing prism modules
-os.environ["DATABASE_URL"] = "sqlite:///./test_prism.db"
-os.environ["GIT_MIRROR_DIR"] = str(Path(tempfile.gettempdir()) / "prism-test-mirrors")
+TEST_DB_PATH = Path(f"test_prism_{os.getpid()}.db")
+os.environ["DATABASE_URL"] = os.environ.get(
+    "PRISM_TEST_DATABASE_URL", f"sqlite:///{TEST_DB_PATH}"
+)
+os.environ["GIT_MIRROR_DIR"] = str(
+    Path(tempfile.gettempdir()) / f"prism-test-mirrors-{os.getpid()}"
+)
 os.environ["OLLAMA_BASE_URL"] = "http://localhost:99999"  # Non-existent — tests use stub
 os.environ["WEBHOOK_SECRET"] = "change-me-to-a-random-secret"
+os.environ["ALLOW_INSECURE_WEBHOOKS"] = "true"
 os.environ["LOG_LEVEL"] = "WARNING"
 
 from prism.config import get_settings, reload_settings  # noqa: E402
@@ -51,8 +57,8 @@ async def db_setup():
     await close_db()
 
     # Clean up test DB file
-    if Path("test_prism.db").exists():
-        Path("test_prism.db").unlink()
+    if TEST_DB_PATH.exists():
+        TEST_DB_PATH.unlink()
 
 
 @pytest_asyncio.fixture(scope="function")

@@ -163,3 +163,59 @@ class TestCodeIndexer:
         assert "authenticate" in sensitive_names
         assert "create_token" in sensitive_names
         assert "validate_input" in sensitive_names
+
+    async def test_tsx_file_uses_tsx_grammar(self):
+        from unittest.mock import AsyncMock
+
+        indexer = CodeIndexer()
+        source = (
+            "export function App() {\n"
+            "  return <main><span>Hello</span></main>;\n"
+            "}\n"
+        )
+
+        result = await indexer.index_file("App.tsx", source, AsyncMock())
+
+        assert result.is_supported
+        assert result.errors == []
+        assert any(
+            symbol.name == "App" and symbol.symbol_type.value == "function"
+            for symbol in result.symbols
+        )
+
+    async def test_parse_failure_is_recorded_and_discards_partial_symbols(self):
+        from unittest.mock import AsyncMock
+
+        indexer = CodeIndexer()
+        result = await indexer.index_file(
+            "broken.py",
+            "def broken(:\n    return 1\n",
+            AsyncMock(),
+        )
+
+        assert not result.is_supported
+        assert result.errors
+        assert any("syntax errors" in error for error in result.errors)
+        assert result.symbols == []
+        assert result.relationships == []
+
+    async def test_repository_index_propagates_parse_failures_as_errors(self):
+        from unittest.mock import AsyncMock
+
+        mirror = AsyncMock()
+        mirror.get_file_content.return_value = "def broken(:\n    return 1\n"
+        indexer = CodeIndexer()
+
+        result = await indexer.index_repository(
+            mirror,
+            "a" * 40,
+            file_paths=["broken.py"],
+        )
+
+        assert len(result.files) == 1
+        assert result.files[0].errors
+        assert result.errors
+        assert result.errors[0].startswith("broken.py:")
+        assert result.unsupported == []
+        assert result.total_symbols == 0
+        assert result.total_relationships == 0
