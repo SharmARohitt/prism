@@ -11,12 +11,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from prism import __version__
-from prism.api.routes import commits, graph, health, mcp, repositories, settings as settings_routes, webhooks
+from prism.api.routes import branches, commits, graph, health, mcp, repositories, settings as settings_routes, webhooks
 from prism.config import get_settings
 from prism.database import close_db, init_db
 from prism.logging_config import get_logger, setup_logging
 from prism.worker.sync import get_sync_scheduler
-from prism.worker.tasks import get_job_queue
+from prism.worker.tasks import get_job_queue, requeue_pending_jobs
 
 
 @asynccontextmanager
@@ -31,10 +31,12 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("database_initialized")
 
-    # Start background worker
+    # Start background worker, then restore anything that was waiting when the
+    # server stopped — a queued ingestion must not vanish across a restart.
     queue = get_job_queue()
     await queue.start()
-    logger.info("worker_started")
+    requeued = await requeue_pending_jobs()
+    logger.info("worker_started", requeued=requeued)
 
     # Start auto-sync scheduler (polls repos for new commits)
     sync = get_sync_scheduler()
@@ -65,11 +67,13 @@ def create_app() -> FastAPI:
     # CORS — allow the frontend
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
+        allow_origins=list(dict.fromkeys([
             settings.frontend_url,
             "http://localhost:3000",
             "http://localhost:3001",
-        ],
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:3001",
+        ])),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -78,6 +82,7 @@ def create_app() -> FastAPI:
     # Register routers
     app.include_router(health.router)
     app.include_router(repositories.router)
+    app.include_router(branches.router)
     app.include_router(commits.router)
     app.include_router(graph.router)
     app.include_router(webhooks.router)

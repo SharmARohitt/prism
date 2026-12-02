@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from prism.core.git_mirror import safe_repo_url
 from prism.models import (
     FindingConfidence,
     FindingSeverity,
@@ -36,11 +37,19 @@ class RepositoryResponse(BaseModel):
     provider: str
     full_name: str
     default_branch: str
+    selected_branch: str | None = None
+    production_branch: str | None = None
+    security_review_branch: str | None = None
     mirror_path: str | None
     description: str | None
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def redact_url_credentials(cls, value: Any) -> Any:
+        return safe_repo_url(value) if isinstance(value, str) else value
 
     model_config = {"from_attributes": True}
 
@@ -57,6 +66,7 @@ class IndexVersionResponse(BaseModel):
     id: str
     repository_id: str
     commit_sha: str
+    analyzer_version: str
     status: str
     languages: dict[str, int]
     files_indexed: int
@@ -65,6 +75,9 @@ class IndexVersionResponse(BaseModel):
     files_unsupported: list[str]
     errors: list[str]
     warnings: list[str]
+    source_size_bytes: int | None = None
+    source_file_count: int | None = None
+    source_size_measured_at: datetime | None = None
     started_at: datetime | None
     completed_at: datetime | None
 
@@ -152,10 +165,24 @@ class FileChangeFrequency(BaseModel):
     status: str = "insufficient_evidence"
 
 
+class RepositoryStorageResponse(BaseModel):
+    status: Literal["ready", "preparing", "stale"]
+    snapshot_sha: str | None
+    source_bytes: int | None
+    source_file_count: int | None
+    source_measured_at: datetime | None
+    mirror_bytes: int | None
+    mirror_measured_at: datetime | None
+
+
 class RepositoryOverviewResponse(BaseModel):
     repository: RepositoryResponse
     commit_sha: str | None
     default_branch: str
+    selected_branch: str
+    branch_head_commit_sha: str | None
+    analysis_current: bool
+    storage: RepositoryStorageResponse
     languages: list[LanguageStat]
     total_files: int
     total_symbols: int
@@ -196,6 +223,8 @@ class ReviewRequest(BaseModel):
     pr_title: str | None = None
     pr_author: str | None = None
     pr_body: str | None = None
+    base_branch: str | None = None
+    head_branch: str | None = None
 
 
 # ── Review Report ───────────────────────────────────────────
