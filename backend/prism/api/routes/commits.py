@@ -1,320 +1,647 @@
 """Commit explanation API routes.
 
-Generates plain-English explanations of what changed in each commit using
-the LLM. Explanations are cached on the Commit record after the first run.
+Two things live here:
 
-The explanation works in three tiers:
-  1. Cached result already stored — return immediately.
-  2. Real diff available — send actual changed files + snippets to Ollama.
-  3. No diff (no parent SHA or mirror unavailable) — use commit message +
-     file list from the stored Commit record to produce a useful fallback.
+* ``/explain`` for a single commit — cached on the Commit row after the first run.
+* Repo-wide plain-English endpoints the monitoring UI uses:
+  ``/commits/digest`` (what happened lately), ``/commits/explain-status``
+  (progress of the background translation pass) and ``POST /commits/explain``
+  (run that pass now).
 
-The "LLM explanation unavailable" message is only shown when Ollama itself
-is offline. If Ollama is running but returns empty text, we produce a
-structured deterministic explanation instead of the raw error string.
+Explanation generation itself is in :mod:`prism.core.explainer`, shared with the
+worker, so a commit reads the same whether it was translated in the background
+or asked for directly.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from prism.core.git_mirror import GitMirror
+from prism.core.branch_context import resolve_branch, resolve_repository
+from prism.core.digest import generate_digest
+from prism.core.evidence import gather_index_evidence
+from prism.core.explanation import explain_detailed
+from prism.core.explainer import (
+    DETERMINISTIC_STAMP,
+    CommitFacts,
+    categorise,
+    context_for,
+    is_current_stamp,
+    model_stamp,
+    touches_security,
+)
+from prism.core.explanation_history import (
+    append_explanation,
+    current_explanation,
+    list_explanations,
+    version_dict,
+)
+from prism.core.git_mirror import GitMirror, is_safe_file_path
 from prism.database import get_db
-from prism.logging_config import get_logger
-from prism.llm.provider import get_available_provider
-from prism.models import Commit, Repository
+from prism.llm.provider import StubProvider, get_available_provider
+from prism.models import (
+    AnalysisJob,
+    Branch,
+    Commit,
+    CommitFileChange,
+    CommitSecurityReview,
+    JobStatus,
+    JobType,
+    PullRequest,
+    branch_commits,
+)
+from prism.worker.branches import persist_commit_changes
+from prism.worker.explain import explanation_counts
 
-logger = get_logger("prism.api.commits")
 router = APIRouter(prefix="/api/repositories", tags=["commits"])
+MAX_WINDOW_DAYS = 90
+MAX_PATCH_CHARS = 30000
+
+
+def _source_excerpt(content: str, start: int, end: int) -> tuple[int, list[str]]:
+    lines = content.splitlines()
+    return len(lines), lines[start - 1:end]
+
+
+async def _require_repository(db: AsyncSession, repo_id: str):
+    try:
+        return await resolve_repository(db, repo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _commit_dict(commit: Commit) -> dict:
+    facts = CommitFacts.from_commit(commit)
+    return {
+        "id": commit.id,
+        "sha": commit.sha,
+        "short_sha": commit.sha[:12],
+        "message": commit.message,
+        "message_headline": commit.message.split("\n")[0][:120],
+        "author_name": commit.author_name,
+        "author_email": commit.author_email,
+        "committed_at": commit.committed_at.isoformat() if commit.committed_at else None,
+        "parent_shas": commit.parent_shas or [],
+        "is_merge": commit.is_merge,
+        "stats_additions": commit.stats_additions or 0,
+        "stats_deletions": commit.stats_deletions or 0,
+        "files_changed": commit.files_changed or [],
+        "files_changed_count": len(commit.files_changed or []),
+        "linked_pr": None,
+        "extracted_pr_number": None,
+        "category": categorise(facts),
+        "security_relevant": touches_security(facts),
+        "analysis_status": commit.analysis_status.value if commit.analysis_status else None,
+        "analysis_version": commit.analysis_version,
+        "explanation": commit.explanation,
+        "explanation_model": commit.explanation_model,
+        "explanation_detail": commit.explanation_detail,
+    }
+
+
+async def _branch_filter(
+    db: AsyncSession,
+    repo_id: str,
+    branch_name: str | None,
+) -> Branch | None:
+    if not branch_name:
+        return None
+    try:
+        _, branch = await resolve_branch(db, repo_id, branch_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return branch
+
+
+async def _require_commit(db: AsyncSession, repo_id: str, commit_sha: str) -> Commit:
+    commit = (
+        await db.execute(
+            select(Commit).where(
+                Commit.repository_id == repo_id,
+                Commit.sha == commit_sha,
+            )
+        )
+    ).scalar_one_or_none()
+    if not commit:
+        raise HTTPException(status_code=404, detail="Commit not found in index")
+    return commit
+
+
+async def _require_branch_membership(
+    db: AsyncSession,
+    branch: Branch | None,
+    commit: Commit,
+) -> None:
+    if branch is None:
+        return
+    belongs = (
+        await db.execute(
+            select(branch_commits.c.commit_id)
+            .where(
+                branch_commits.c.branch_id == branch.id,
+                branch_commits.c.commit_id == commit.id,
+            )
+            .limit(1)
+        )
+    ).first()
+    if not belongs:
+        raise HTTPException(status_code=409, detail="Commit is not part of the selected branch")
+
+
+async def _ensure_commit_explanation(
+    db: AsyncSession,
+    repo,
+    commit: Commit,
+    selected_branch: Branch | None,
+):
+    version = await current_explanation(
+        db,
+        repo.id,
+        commit.sha,
+        branch_context=selected_branch.name if selected_branch else None,
+        fallback_to_canonical=selected_branch is not None,
+    )
+    if version and version.summary and isinstance(version.detail, dict) and version.detail:
+        return version
+
+    provider = StubProvider()
+    branch_context = (
+        selected_branch.name
+        if selected_branch
+        else repo.selected_branch or repo.default_branch
+    )
+    index_evidence = await gather_index_evidence(
+        db, repo.id, commit.sha, CommitFacts.from_commit(commit).files
+    )
+    ctx = await context_for(
+        CommitFacts.from_commit(commit),
+        provider,
+        GitMirror(repo.id, repo.url, repo.mirror_path),
+        index_evidence=index_evidence,
+        branch_context=branch_context,
+    )
+    explanation, _ = await explain_detailed(ctx, provider)
+    try:
+        return await append_explanation(
+            db,
+            repo.id,
+            commit.sha,
+            summary=explanation.summary,
+            detail=explanation.model_dump(),
+            analyzer_version=DETERMINISTIC_STAMP,
+            model="deterministic",
+            ctx=ctx,
+            branch_context=selected_branch.name if selected_branch else None,
+            force=False,
+        )
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Explanation could not be saved: {exc}",
+        ) from exc
+
+
+
+@router.get("/{repo_id}/commits")
+async def list_commits(
+    repo_id: str,
+    branch: str | None = None,
+    search: str | None = Query(None, max_length=200),
+    days: int | None = Query(None, ge=1, le=MAX_WINDOW_DAYS),
+    page: int | None = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    limit: int = Query(200, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return stored history, or a paginated result when ``page`` is supplied."""
+    await _require_repository(db, repo_id)
+    selected = await _branch_filter(db, repo_id, branch)
+    conditions = [Commit.repository_id == repo_id]
+    if selected:
+        conditions.append(
+            Commit.id.in_(
+                select(branch_commits.c.commit_id).where(
+                    branch_commits.c.branch_id == selected.id
+                )
+            )
+        )
+    if search:
+        term = f"%{search.strip()}%"
+        conditions.append(or_(
+            Commit.message.ilike(term),
+            Commit.author_name.ilike(term),
+            Commit.sha.ilike(term),
+        ))
+    if days:
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        conditions.append(Commit.committed_at >= cutoff)
+
+    statement = select(Commit).where(*conditions).order_by(
+        Commit.committed_at.desc().nulls_last(), Commit.sha.desc()
+    )
+    total = (
+        await db.execute(select(func.count(Commit.id)).where(*conditions))
+    ).scalar() or 0
+    if page is None:
+        rows = (await db.execute(statement.limit(limit))).scalars().all()
+    else:
+        rows = (
+            await db.execute(statement.offset((page - 1) * page_size).limit(page_size))
+        ).scalars().all()
+
+    pull_requests = (
+        await db.execute(select(PullRequest).where(PullRequest.repository_id == repo_id))
+    ).scalars().all()
+    pr_by_merge = {pr.merge_commit_sha: pr for pr in pull_requests if pr.merge_commit_sha}
+    pr_by_head = {pr.head_sha: pr for pr in pull_requests if pr.head_sha}
+    items = []
+    for commit in rows:
+        item = _commit_dict(commit)
+        linked = pr_by_merge.get(commit.sha) or pr_by_head.get(commit.sha)
+        if linked:
+            item["linked_pr"] = {
+                "id": linked.id,
+                "pr_number": linked.pr_number,
+                "title": linked.title,
+                "state": linked.state,
+                "review_state": linked.review_state,
+            }
+        if not linked and commit.is_merge:
+            match = re.search(r"Merge pull request #(\d+)", commit.message)
+            if not match:
+                match = re.search(r"\(#(\d+)\)\s*$", commit.message.split("\n")[0])
+            if match:
+                item["extracted_pr_number"] = int(match.group(1))
+        items.append(item)
+
+    if page is None:
+        return {"commits": items, "total": total}
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": (total + page_size - 1) // page_size,
+        "branch": selected.name if selected else branch,
+        "days": days,
+        "search": search,
+    }
 
 
 @router.get("/{repo_id}/commits/{commit_sha}/explain")
 async def explain_commit(
     repo_id: str,
     commit_sha: str,
+    refresh: bool = Query(False, description="Re-generate instead of returning the cache"),
+    branch: str | None = Query(None, max_length=255),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return a plain-English explanation of what changed in a commit."""
-
-    # ── Resolve repository ──────────────────────────────────
-    repo_result = await db.execute(select(Repository).where(Repository.id == repo_id))
-    repo = repo_result.scalar_one_or_none()
-    if not repo:
-        raise HTTPException(status_code=404, detail="Repository not found")
-
-    # ── Resolve commit ──────────────────────────────────────
-    commit_result = await db.execute(
-        select(Commit).where(
-            Commit.repository_id == repo_id,
-            Commit.sha == commit_sha,
-        )
+    """Return the current explanation or append a newly generated version."""
+    repo = await _require_repository(db, repo_id)
+    selected = await _branch_filter(db, repo_id, branch)
+    commit = await _require_commit(db, repo_id, commit_sha)
+    await _require_branch_membership(db, selected, commit)
+    facts = CommitFacts.from_commit(commit)
+    version = await current_explanation(
+        db,
+        repo_id,
+        commit_sha,
+        branch_context=selected.name if selected else None,
+        fallback_to_canonical=selected is not None,
     )
-    commit = commit_result.scalar_one_or_none()
-    if not commit:
-        raise HTTPException(status_code=404, detail="Commit not found in index.")
 
-    # ── Return cache ────────────────────────────────────────
-    if getattr(commit, "explanation", None):
+    if (
+        version
+        and is_current_stamp(version.analyzer_version)
+        and isinstance(version.detail, dict)
+        and not refresh
+    ):
         return {
             "sha": commit_sha,
-            "explanation": commit.explanation,
+            "explanation": version.summary,
+            "detail": version.detail,
+            "category": categorise(facts),
+            "security_relevant": touches_security(facts),
             "cached": True,
-            "model": getattr(commit, "explanation_model", None),
+            "model": version.model,
+            "generation": version.generation,
+            "context_hash": version.context_hash,
+            "branch_context": version.branch_context,
         }
 
-    # ── Build diff context ──────────────────────────────────
-    diff_context = await _gather_diff_context(repo_id, repo.url, commit, commit_sha)
-
-    # ── Build and send LLM prompt ───────────────────────────
     provider = await get_available_provider()
-    explanation = await _generate_explanation(commit, diff_context, provider)
-
-    # ── Cache result ────────────────────────────────────────
+    branch_context = selected.name if selected else repo.selected_branch or repo.default_branch
+    index_evidence = await gather_index_evidence(
+        db, repo_id, commit_sha, facts.files
+    )
+    ctx = await context_for(
+        facts,
+        provider,
+        GitMirror(repo_id, repo.url, repo.mirror_path),
+        index_evidence=index_evidence,
+        branch_context=branch_context,
+    )
+    explanation, used_llm = await explain_detailed(ctx, provider)
+    stamp = model_stamp(provider, used_llm)
     try:
-        commit.explanation = explanation
-        commit.explanation_model = provider.model_name
-        await db.commit()
-    except Exception:
-        pass  # Column may not exist on older DB schema — safe to ignore
+        version = await append_explanation(
+            db,
+            repo_id,
+            commit_sha,
+            summary=explanation.summary,
+            detail=explanation.model_dump(),
+            analyzer_version=stamp,
+            model=provider.model_name if used_llm else "deterministic",
+            ctx=ctx,
+            branch_context=selected.name if selected else None,
+        )
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail=f"Explanation could not be saved: {exc}",
+        ) from exc
 
     return {
         "sha": commit_sha,
-        "explanation": explanation,
+        "explanation": version.summary,
+        "detail": version.detail,
+        "category": categorise(facts),
+        "security_relevant": touches_security(facts),
         "cached": False,
-        "model": provider.model_name,
+        "model": version.model,
+        "generation": version.generation,
+        "context_hash": version.context_hash,
+        "branch_context": version.branch_context,
     }
 
 
-# ── Helpers ─────────────────────────────────────────────────
-
-
-async def _gather_diff_context(
+@router.get("/{repo_id}/commits/digest")
+async def activity_digest(
     repo_id: str,
-    repo_url: str,
-    commit: Commit,
+    limit: int = Query(12, ge=1, le=50),
+    refresh: bool = Query(False),
+    branch: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Summarise the latest recorded commits without implying they are recent."""
+    await _require_repository(db, repo_id)
+    selected = await _branch_filter(db, repo_id, branch)
+    statement = select(Commit).where(Commit.repository_id == repo_id)
+    if selected:
+        statement = statement.join(
+            branch_commits,
+            branch_commits.c.commit_id == Commit.id,
+        ).where(branch_commits.c.branch_id == selected.id)
+    commits = (
+        await db.execute(
+            statement.order_by(Commit.committed_at.desc().nulls_last()).limit(limit)
+        )
+    ).scalars().all()
+
+    provider = await get_available_provider()
+    # A running translation pass owns the model; don't make the digest wait in
+    # that queue. The overview still carries every fact and number.
+    translating = (
+        await db.execute(
+            select(AnalysisJob.id)
+            .where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type == JobType.EXPLAIN_COMMITS,
+                AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+    ).first() is not None
+    digest = await generate_digest(
+        list(commits),
+        repo_id=repo_id,
+        provider=provider,
+        use_cache=not refresh,
+        allow_llm=not translating,
+        branch=selected.name if selected else branch,
+    )
+    return digest.to_dict()
+
+
+@router.get("/{repo_id}/commits/explain-status")
+async def explain_status(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Progress of the background plain-English pass, for the UI banner."""
+    await _require_repository(db, repo_id)
+    counts = await explanation_counts(repo_id)
+
+    job = (
+        await db.execute(
+            select(AnalysisJob)
+            .where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type == JobType.EXPLAIN_COMMITS,
+            )
+            .order_by(AnalysisJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    return {
+        **counts,
+        "running": bool(job and job.status.value in ("queued", "running")),
+        "job_status": job.status.value if job else None,
+        "job_progress": job.progress if job else None,
+    }
+
+
+@router.post("/{repo_id}/commits/explain", status_code=202)
+async def trigger_explanations(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Queue the plain-English pass for commits that have none yet."""
+    await _require_repository(db, repo_id)
+
+    from prism.worker.tasks import create_and_enqueue_job
+
+    pending = await explanation_counts(repo_id)
+    job_id = (
+        await db.execute(
+            select(AnalysisJob.id).where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type == JobType.EXPLAIN_COMMITS,
+                AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if not job_id:
+        job_id = await create_and_enqueue_job(repo_id, JobType.EXPLAIN_COMMITS)
+
+    return {"scheduled": True, "job_id": job_id, **pending}
+
+
+@router.get("/{repo_id}/commits/{commit_sha}")
+async def commit_detail(
+    repo_id: str,
     commit_sha: str,
-) -> dict[str, Any]:
-    """
-    Gather the richest diff context available.
-    Falls back gracefully when the mirror is unavailable or parent SHA is missing.
-    """
-    ctx: dict[str, Any] = {
-        "files_desc": "",
-        "snippets": "",
-        "additions": commit.stats_additions or 0,
-        "deletions": commit.stats_deletions or 0,
-        "file_count": len(commit.files_changed) if commit.files_changed else 0,
-        "files_list": commit.files_changed or [],
-        "has_diff": False,
-    }
-
-    # If we already have a file list from ingestion, use it immediately
-    if commit.files_changed:
-        ctx["files_desc"] = "\n".join(
-            f"- {f}" for f in commit.files_changed[:25]
+    branch: str | None = Query(None, max_length=255),
+    db: AsyncSession = Depends(get_db),
+):
+    repo = await _require_repository(db, repo_id)
+    selected_branch = await _branch_filter(db, repo_id, branch)
+    commit = await _require_commit(db, repo_id, commit_sha)
+    await _require_branch_membership(db, selected_branch, commit)
+    changes = list((
+        await db.execute(
+            select(CommitFileChange).where(
+                CommitFileChange.repository_id == repo_id,
+                CommitFileChange.commit_sha == commit_sha,
+            ).order_by(CommitFileChange.path)
         )
-        ctx["file_count"] = len(commit.files_changed)
+    ).scalars())
+    mirror = GitMirror(repo_id, repo.url, repo.mirror_path)
+    if not changes and mirror.exists:
+        await persist_commit_changes(mirror, repo_id, commit_sha)
+        changes = list((
+            await db.execute(
+                select(CommitFileChange).where(
+                    CommitFileChange.repository_id == repo_id,
+                    CommitFileChange.commit_sha == commit_sha,
+                ).order_by(CommitFileChange.path)
+            )
+        ).scalars())
 
-    try:
-        mirror = GitMirror(repo_id, repo_url)
-        if not mirror.exists:
-            return ctx
-
-        parent_sha = (commit.parent_shas or [])[0] if commit.parent_shas else None
-        if not parent_sha:
-            # No parent — try to get file content for a few files from the commit
-            if commit.files_changed:
-                snippets = []
-                for fpath in commit.files_changed[:4]:
-                    content = await mirror.get_file_content(fpath, commit_sha)
-                    if content:
-                        lines = content.split("\n")[:6]
-                        snippets.append(f"--- {fpath} ---\n" + "\n".join(lines))
-                ctx["snippets"] = "\n".join(snippets)
-            return ctx
-
-        # Full diff available
-        diff = await mirror.get_diff(parent_sha, commit_sha)
-        ctx["has_diff"] = True
-        ctx["additions"] = diff.stats.get("additions", ctx["additions"])
-        ctx["deletions"] = diff.stats.get("deletions", ctx["deletions"])
-        ctx["file_count"] = len(diff.changed_files)
-        ctx["files_desc"] = "\n".join(
-            f"- {f.path} ({f.status}, +{f.additions}/-{f.deletions})"
-            for f in diff.changed_files[:25]
+    branches = list((
+        await db.execute(
+            select(Branch.name)
+            .join(branch_commits, branch_commits.c.branch_id == Branch.id)
+            .where(branch_commits.c.commit_id == commit.id)
+            .order_by(Branch.name)
         )
-
-        # Fetch content snippets for security-sensitive or most-changed files
-        interesting = sorted(diff.changed_files, key=lambda f: f.additions + f.deletions, reverse=True)
-        snippets = []
-        for f in interesting[:4]:
-            try:
-                content = await mirror.get_file_content(f.path, commit_sha)
-                if content:
-                    lines = content.split("\n")[:10]
-                    snippets.append(f"--- {f.path} ---\n" + "\n".join(lines))
-            except Exception:
-                pass
-        ctx["snippets"] = "\n".join(snippets)
-
-    except Exception as e:
-        logger.debug("diff_context_error", sha=commit_sha[:12], error=str(e))
-
-    return ctx
-
-
-async def _generate_explanation(
-    commit: Commit,
-    ctx: dict[str, Any],
-    provider: Any,
-) -> str:
-    """Send the enriched context to the LLM and return a clean explanation string."""
-
-    message_first_line = commit.message.split("\n")[0][:150].strip()
-    is_merge = len(commit.parent_shas or []) >= 2 or message_first_line.lower().startswith("merge")
-
-    # Build a highly targeted, concrete prompt
-    prompt = f"""You are a code change explainer for security reviewers who are NOT technical.
-
-COMMIT TITLE: {message_first_line}
-AUTHOR: {commit.author_name}
-TYPE: {"merge commit" if is_merge else "regular commit"}
-CHANGES: +{ctx["additions"]} lines added, -{ctx["deletions"]} lines removed across {ctx["file_count"]} file(s)
-
-CHANGED FILES:
-{ctx["files_desc"] or "(file list not available — use the commit title to guide your explanation)"}
-
-CODE PREVIEW:
-{ctx["snippets"] or "(no preview available)"}
-
-TASK: Write exactly 2-3 sentences. Be specific and concrete:
-- Sentence 1: What was changed (name the actual feature, module, or files)
-- Sentence 2: Why this change likely happened or what it improves
-- Sentence 3 (optional): Any security or risk note if relevant
-
-STRICT RULES:
-- Never use the word "modifies code" — name what was actually changed
-- No bullet points, no headers, no markdown
-- Plain English only — avoid jargon
-- 40-60 words maximum
-- If it is a merge commit, say "merges [branch/feature] changes into the main branch"
-- If it is a test file change, say "updates tests for X"
-- If it touches auth, credentials, or security logic, note it explicitly"""
-
-    try:
-        response = await provider.generate(prompt, temperature=0.15)
-    except Exception as e:
-        return _deterministic_fallback(commit, ctx)
-
-    text = (response.text or "").strip()
-
-    # Detect stub/empty/bad responses and fall back deterministically
-    if (
-        not response.success
-        or not text
-        or text in ("{}", "null", "None", "{}\n", "")
-        or len(text) < 20
-        or text.startswith("{")
-    ):
-        return _deterministic_fallback(commit, ctx)
-
-    # Strip any accidental markdown the model added
-    text = text.strip("`").strip()
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(l for l in lines if not l.strip().startswith("```")).strip()
-
-    return text
-
-
-def _deterministic_fallback(commit: Commit, ctx: dict[str, Any]) -> str:
-    """
-    Produce a useful, honest explanation purely from structured data.
-    Never returns "LLM explanation unavailable" — always provides real information.
-    """
-    headline = commit.message.split("\n")[0][:150].strip()
-    author = commit.author_name or "unknown"
-    add = ctx.get("additions", commit.stats_additions or 0)
-    dele = ctx.get("deletions", commit.stats_deletions or 0)
-    files = ctx.get("files_list", commit.files_changed or [])
-    count = ctx.get("file_count", len(files))
-
-    # Categorise the change from the file list and commit message
-    langs = _detect_languages(files)
-    category = _categorise(headline, files)
-
-    # Build descriptive file summary
-    if count == 0:
-        file_summary = "with no recorded file changes"
-    elif count == 1:
-        file_summary = f"to {files[0]}"
-    elif count <= 4:
-        short_names = [f.split("/")[-1] for f in files[:4]]
-        file_summary = f"across {', '.join(short_names)}"
-    else:
-        top = [f.split("/")[-1] for f in files[:2]]
-        file_summary = f"across {count} files including {', '.join(top)}"
-
-    lang_note = f" ({', '.join(sorted(langs)[:3])})" if langs else ""
-
-    parts = [
-        f'This commit — "{headline}" — makes {category} changes{lang_note} {file_summary}.',
+    ).scalars())
+    review_conditions = [
+        CommitSecurityReview.repository_id == repo_id,
+        CommitSecurityReview.commit_sha == commit_sha,
     ]
-
-    if add or dele:
-        parts.append(f"It adds {add} and removes {dele} lines of code.")
-
-    if any(kw in headline.lower() for kw in ("auth", "password", "secret", "token", "credential", "security", "permission")):
-        parts.append("This change touches security-relevant code and should be reviewed carefully.")
-    elif count > 0:
-        parts.append(
-            "Review the changed files to confirm the intent matches the commit description."
+    if selected_branch:
+        review_conditions.append(or_(
+            CommitSecurityReview.branch_context == selected_branch.name,
+            CommitSecurityReview.branch_context.is_(None),
+        ))
+    review = (
+        await db.execute(
+            select(CommitSecurityReview)
+            .where(*review_conditions)
+            .order_by(
+                (CommitSecurityReview.branch_context == selected_branch.name).desc()
+                if selected_branch else CommitSecurityReview.created_at.desc(),
+                CommitSecurityReview.created_at.desc(),
+            )
+            .limit(1)
         )
+    ).scalar_one_or_none()
+    version = await _ensure_commit_explanation(db, repo, commit, selected_branch)
+    payload = _commit_dict(commit)
+    if version:
+        payload.update({
+            "explanation": version.summary,
+            "explanation_model": version.model or version.analyzer_version,
+            "explanation_analyzer_version": version.analyzer_version,
+            "explanation_detail": version.detail,
+            "explanation_branch_context": version.branch_context,
+            "explanation_fallback_to_canonical": bool(
+                selected_branch and version.branch_context is None
+            ),
+        })
+    facts = CommitFacts.from_commit(commit)
+    payload.update({
+        "category": categorise(facts),
+        "security_relevant": touches_security(facts),
+        "branches": branches,
+        "changes": [
+            {
+                **{
+                    key: getattr(change, key)
+                    for key in (
+                        "path", "old_path", "status", "additions", "deletions",
+                        "old_content_hash", "content_hash", "hunks",
+                    )
+                },
+                "patch": (change.patch or "")[:MAX_PATCH_CHARS],
+                "patch_truncated": len(change.patch or "") > MAX_PATCH_CHARS,
+            }
+            for change in changes
+        ],
+        "explanation_generation": version.generation if version else None,
+        "branch_context": {
+            "name": selected_branch.name,
+            "head_commit_sha": selected_branch.head_commit_sha,
+            "analyzed_commit_sha": selected_branch.analyzed_commit_sha,
+            "analysis_current": bool(
+                selected_branch.head_commit_sha
+                and selected_branch.analyzed_commit_sha == selected_branch.head_commit_sha
+                and selected_branch.sync_status.value == "synced"
+            ),
+        } if selected_branch else None,
+        "security_review": {
+            "status": review.status,
+            "summary": review.summary,
+            "changed_components": review.changed_components,
+            "questions": review.questions,
+            "controls": review.controls,
+            "limitations": review.limitations,
+        } if review else None,
+    })
+    return payload
 
-    return " ".join(parts)
 
-
-def _detect_languages(files: list[str]) -> set[str]:
-    ext_map = {
-        ".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
-        ".js": "JavaScript", ".jsx": "JavaScript", ".java": "Java",
-        ".go": "Go", ".rs": "Rust", ".kt": "Kotlin",
-        ".swift": "Swift", ".rb": "Ruby", ".cs": "C#",
+@router.get("/{repo_id}/commits/{commit_sha}/explanations")
+async def explanation_history(
+    repo_id: str,
+    commit_sha: str,
+    branch: str | None = Query(None, max_length=255),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_repository(db, repo_id)
+    selected = await _branch_filter(db, repo_id, branch)
+    commit = await _require_commit(db, repo_id, commit_sha)
+    await _require_branch_membership(db, selected, commit)
+    versions = await list_explanations(
+        db,
+        repo_id,
+        commit_sha,
+        branch_context=selected.name if selected else None,
+    )
+    return {
+        "items": [version_dict(version) for version in versions],
+        "branch": selected.name if selected else None,
     }
-    langs: set[str] = set()
-    for f in files:
-        ext = "." + f.rsplit(".", 1)[-1].lower() if "." in f else ""
-        lang = ext_map.get(ext)
-        if lang:
-            langs.add(lang)
-    return langs
 
 
-def _categorise(headline: str, files: list[str]) -> str:
-    h = headline.lower()
-    paths = " ".join(files).lower()
-    if any(w in h for w in ("test", "spec", "mock")):
-        return "test"
-    if any(w in h for w in ("fix", "bug", "patch", "hotfix")):
-        return "bug-fix"
-    if any(w in h for w in ("feat", "add", "new", "implement")):
-        return "feature"
-    if any(w in h for w in ("refactor", "clean", "migrate", "move", "rename")):
-        return "refactoring"
-    if any(w in h for w in ("ci", "workflow", "github action", "deploy", "build")):
-        return "CI/CD"
-    if any(w in h for w in ("doc", "readme", "comment", "changelog")):
-        return "documentation"
-    if any(w in h for w in ("dep", "package", "gradle", "maven", "npm", "upgrade")):
-        return "dependency"
-    if any(w in h for w in ("config", "setting", ".env", "yaml", "toml")):
-        return "configuration"
-    if any(w in paths for w in ("test", "spec")):
-        return "test"
-    return "source code"
+@router.get("/{repo_id}/commits/{commit_sha}/source")
+async def commit_source(
+    repo_id: str,
+    commit_sha: str,
+    file_path: str,
+    start: int = Query(1, ge=1),
+    end: int = Query(400, ge=1),
+    db: AsyncSession = Depends(get_db),
+):
+    repo = await _require_repository(db, repo_id)
+    await _require_commit(db, repo_id, commit_sha)
+    if not is_safe_file_path(file_path) or end < start or end - start > 500:
+        raise HTTPException(status_code=400, detail="Invalid file path or line range")
+    mirror = GitMirror(repo_id, repo.url, repo.mirror_path)
+    content = await mirror.get_file_content(file_path, commit_sha) if mirror.exists else None
+    if content is None:
+        raise HTTPException(status_code=404, detail="Source file not found")
+    total_lines, lines = await asyncio.to_thread(_source_excerpt, content, start, end)
+    return {
+        "path": file_path,
+        "commit_sha": commit_sha,
+        "start": start,
+        "end": min(end, total_lines),
+        "total_lines": total_lines,
+        "lines": lines,
+    }

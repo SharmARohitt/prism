@@ -15,17 +15,20 @@ Key design principles:
 from __future__ import annotations
 
 import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from prism.config import get_settings
 from prism.logging_config import get_logger
 
 logger = get_logger("prism.llm")
+_AVAILABILITY_CACHE_SECONDS = 30.0
+_availability_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
 
 @dataclass
@@ -50,7 +53,13 @@ class LLMProvider(ABC):
         ...
 
     @abstractmethod
-    async def generate(self, prompt: str, system_prompt: str = "", temperature: float = 0.1) -> LLMResponse:
+    async def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float = 0.1,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResponse:
         """Generate a text completion."""
         ...
 
@@ -76,16 +85,26 @@ class LLMProvider(ABC):
             json_instruction += f"\n\nThe JSON must conform to this schema:\n{schema_str}"
 
         last_response: LLMResponse | None = None
+        last_error: str | None = None
         for attempt in range(max_retries + 1):
             full_prompt = prompt + json_instruction
             if attempt > 0:
-                full_prompt += f"\n\nPrevious attempt produced invalid JSON. Please return valid JSON."
+                full_prompt += (
+                    "\n\nPrevious attempt produced invalid JSON or did not match the schema. "
+                    "Please return a valid JSON object that conforms to the schema."
+                )
 
-            response = await self.generate(full_prompt, system_prompt, temperature)
+            response = await self.generate(
+                full_prompt,
+                system_prompt,
+                temperature,
+                response_schema=schema.model_json_schema() if schema else None,
+            )
             last_response = response
 
             if not response.success:
-                logger.warning("llm_generation_failed", attempt=attempt, error=response.error)
+                last_error = response.error or "LLM generation failed"
+                logger.warning("llm_generation_failed", attempt=attempt, error=last_error)
                 continue
 
             # Try to parse JSON
@@ -99,23 +118,35 @@ class LLMProvider(ABC):
 
             try:
                 parsed = json.loads(text)
-                # Validate against schema if provided
-                if schema:
-                    try:
-                        schema.model_validate(parsed)
-                    except Exception as ve:
-                        logger.warning("json_schema_validation_failed", attempt=attempt, error=str(ve))
-                        if attempt < max_retries:
-                            continue
-                        return parsed, response  # Return parsed but unvalidated — let caller decide
-                return parsed, response
             except json.JSONDecodeError as je:
+                last_error = f"JSON parse failed: {je}"
                 logger.warning("json_parse_failed", attempt=attempt, error=str(je), text_preview=text[:200])
-                if attempt < max_retries:
-                    continue
+                continue
 
-        # All retries exhausted
-        return None, last_response or LLMResponse(text="", model=self.model_name, success=False, error="No response generated")
+            if not isinstance(parsed, dict):
+                last_error = "JSON output must be an object"
+                logger.warning("json_object_validation_failed", attempt=attempt)
+                continue
+
+            # Validate against schema if provided. Never return parsed but
+            # unvalidated output after the final attempt.
+            if schema:
+                try:
+                    parsed = schema.model_validate(parsed).model_dump()
+                except ValidationError as ve:
+                    last_error = f"JSON schema validation failed: {ve}"
+                    logger.warning("json_schema_validation_failed", attempt=attempt, error=str(ve))
+                    continue
+            return parsed, response
+
+        # All retries exhausted. A syntactically valid response can still be a
+        # failed generation if its JSON or schema was invalid.
+        if last_response is None:
+            last_response = LLMResponse(text="", model=self.model_name, success=False)
+        if last_response.success:
+            last_response.success = False
+            last_response.error = last_error or "No valid JSON response generated"
+        return None, last_response
 
 
 class OllamaProvider(LLMProvider):
@@ -125,36 +156,69 @@ class OllamaProvider(LLMProvider):
         settings = get_settings()
         self._base_url = base_url or settings.ollama_base_url
         self._model = model or settings.ollama_model
+        self._context_tokens = settings.ollama_context_tokens
+        self._max_output_tokens = settings.ollama_max_output_tokens
+        self._request_timeout = settings.ollama_request_timeout_seconds
+        self._structured_outputs = settings.ollama_structured_outputs
 
     @property
     def model_name(self) -> str:
         return self._model
 
+    def _is_installed(self, models: list[str]) -> bool:
+        """Whether the configured model is present locally.
+
+        An exact name wins. A name without a tag ("llama3.1") matches any tag,
+        but a tagged name ("llama3.1:8b") never matches a different tag — the
+        site must not advertise a model that was not the one pulled.
+        """
+        wanted = self._model.strip()
+        if any(wanted == name for name in models):
+            return True
+        if ":" not in wanted:
+            return any(name.split(":")[0] == wanted for name in models)
+        return False
+
     async def is_available(self) -> bool:
         """Check if Ollama is running and the model is available."""
+        cache_key = (self._base_url, self._model)
+        checked_at = time.monotonic()
+        cached = _availability_cache.get(cache_key)
+        if cached and checked_at - cached[0] < _AVAILABILITY_CACHE_SECONDS:
+            return cached[1]
+
+        available = False
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=1.0, trust_env=False) as client:
                 resp = await client.get(f"{self._base_url}/api/tags")
                 if resp.status_code == 200:
                     data = resp.json()
                     models = [m.get("name", "") for m in data.get("models", [])]
-                    # Check if our model (or its base name) is available
-                    model_base = self._model.split(":")[0]
-                    available = any(model_base in m for m in models)
-                    if not available and len(models) > 0:
-                        # Model not installed but Ollama is running
+                    available = self._is_installed(models)
+                    if not available:
+                        # Ollama is reachable but the configured model is not pulled.
+                        # Reporting "available" here would tell the site the model is
+                        # connected while every request would fail and quietly fall
+                        # back to the deterministic wording.
                         logger.warning(
                             "ollama_model_not_installed",
                             model=self._model,
                             available_models=models,
+                            hint=f"run: ollama pull {self._model}",
                         )
-                    return True  # Ollama is running — model may auto-pull
-                return False
-        except (httpx.ConnectError, httpx.TimeoutException, Exception) as e:
+        except Exception as e:
             logger.info("ollama_not_available", error=str(e))
-            return False
+        finally:
+            _availability_cache[cache_key] = (checked_at, available)
+        return available
 
-    async def generate(self, prompt: str, system_prompt: str = "", temperature: float = 0.1) -> LLMResponse:
+    async def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float = 0.1,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResponse:
         """Generate a completion via Ollama's /api/generate endpoint."""
         try:
             payload = {
@@ -167,11 +231,14 @@ class OllamaProvider(LLMProvider):
                 "stream": False,
                 "options": {
                     "temperature": temperature,
-                    "num_predict": 4096,
+                    "num_predict": self._max_output_tokens,
+                    "num_ctx": self._context_tokens,
                 },
             }
+            if self._structured_outputs and response_schema is not None:
+                payload["format"] = response_schema
 
-            async with httpx.AsyncClient(timeout=120.0) as client:
+            async with httpx.AsyncClient(timeout=self._request_timeout) as client:
                 resp = await client.post(f"{self._base_url}/api/generate", json=payload)
                 resp.raise_for_status()
                 data = resp.json()
@@ -204,7 +271,13 @@ class StubProvider(LLMProvider):
     async def is_available(self) -> bool:
         return True
 
-    async def generate(self, prompt: str, system_prompt: str = "", temperature: float = 0.1) -> LLMResponse:
+    async def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float = 0.1,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResponse:
         return LLMResponse(
             text="{}",
             model=self.model_name,

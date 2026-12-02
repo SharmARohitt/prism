@@ -21,8 +21,6 @@ Design:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
-from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -30,15 +28,7 @@ from prism.config import get_settings
 from prism.core.git_mirror import GitMirror
 from prism.database import get_session
 from prism.logging_config import get_logger
-from prism.models import (
-    AnalysisJob,
-    Branch,
-    IndexStatus,
-    IndexVersion,
-    JobStatus,
-    JobType,
-    Repository,
-)
+from prism.models import AnalysisJob, Branch, JobStatus, JobType, Repository
 
 logger = get_logger("prism.sync")
 
@@ -123,7 +113,16 @@ class AutoSyncScheduler:
             )
             repos = result.scalars().all()
             repo_data = [
-                {"id": r.id, "url": r.url, "full_name": r.full_name}
+                {
+                    "id": r.id,
+                    "url": r.url,
+                    "full_name": r.full_name,
+                    "mirror_path": r.mirror_path,
+                    "default_branch": r.default_branch,
+                    "selected_branch": r.selected_branch,
+                    "production_branch": r.production_branch,
+                    "security_review_branch": r.security_review_branch,
+                }
                 for r in repos
             ]
 
@@ -148,168 +147,127 @@ class AutoSyncScheduler:
             if i < len(repo_data) - 1:
                 await asyncio.sleep(2)
 
-    async def _check_repository(self, repo_info: dict) -> None:
-        """Check one repository for new commits. Enqueues incremental index if needed."""
-        repo_id = repo_info["id"]
-        url = repo_info["url"]
-        full_name = repo_info["full_name"]
+    async def _check_repository(self, repo_info: dict) -> dict:
+        """Discover every remote ref and schedule only changed branch snapshots."""
+        from prism.worker.branches import ANALYZER_VERSION, persist_branch_discovery
+        from prism.worker.tasks import create_and_enqueue_job
 
-        mirror = GitMirror(repo_id, url)
+        repo_id = repo_info["id"]
+        full_name = repo_info["full_name"]
+        mirror = GitMirror(repo_id, repo_info["url"], repo_info.get("mirror_path"))
 
         if not mirror.exists:
-            # Mirror missing — trigger a fresh ingestion
-            logger.info("auto_sync_mirror_missing", repo=full_name)
-            await self._enqueue_if_idle(repo_id, "initial_ingestion", commit_sha=None)
-            return
-
-        # Fetch remote changes into the local mirror
-        try:
-            await mirror.fetch()
-        except Exception as e:
-            logger.warning("auto_sync_fetch_failed", repo=full_name, error=str(e))
-            return
-
-        # Get the latest remote HEAD SHA
-        try:
-            remote_sha = await mirror.get_head_sha()
-        except Exception:
-            return
-
-        # Get stored head_commit_sha from the DB
-        async with get_session() as session:
-            # Check Branch for stored head SHA
-            branch_result = await session.execute(
-                select(Branch).where(
-                    Branch.repository_id == repo_id,
-                    Branch.is_default == True,
-                )
-            )
-            branch = branch_result.scalar_one_or_none()
-            stored_sha = branch.head_commit_sha if branch else None
-
-            # Also check IndexVersion in case Branch.head_commit_sha is not set
-            iv_result = await session.execute(
-                select(IndexVersion)
-                .where(IndexVersion.repository_id == repo_id)
-                .where(IndexVersion.status == IndexStatus.COMPLETED)
-                .order_by(IndexVersion.created_at.desc())
-                .limit(1)
-            )
-            latest_iv = iv_result.scalar_one_or_none()
-            indexed_sha = latest_iv.commit_sha if latest_iv else None
-
-        # If the remote HEAD matches what we've already indexed, nothing to do
-        if remote_sha and (remote_sha == stored_sha or remote_sha == indexed_sha):
-            logger.debug(
-                "auto_sync_up_to_date",
-                repo=full_name,
-                sha=remote_sha[:12],
-            )
-            # Still update last_synced_at so the UI shows a fresh timestamp
-            await self._update_synced_at(repo_id, remote_sha)
-            return
-
-        # New commits detected — log and enqueue
-        logger.info(
-            "auto_sync_new_commits",
-            repo=full_name,
-            old_sha=(indexed_sha or stored_sha or "none")[:12],
-            new_sha=remote_sha[:12] if remote_sha else "unknown",
-        )
-
-        # Update Branch head SHA
-        await self._update_synced_at(repo_id, remote_sha)
-
-        # Enqueue incremental index if no job is already running for this repo
-        await self._enqueue_if_idle(repo_id, "incremental_index", commit_sha=remote_sha)
-
-    async def _update_synced_at(self, repo_id: str, head_sha: str | None) -> None:
-        """Update Branch.head_commit_sha and Branch.last_synced_at."""
-        try:
             async with get_session() as session:
-                branch_result = await session.execute(
-                    select(Branch).where(
-                        Branch.repository_id == repo_id,
-                        Branch.is_default == True,
+                active = (
+                    await session.execute(
+                        select(AnalysisJob.id).where(
+                            AnalysisJob.repository_id == repo_id,
+                            AnalysisJob.job_type == JobType.INITIAL_INGESTION,
+                            AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                        )
+                    )
+                ).scalar_one_or_none()
+            if not active:
+                active = await create_and_enqueue_job(repo_id, JobType.INITIAL_INGESTION)
+            logger.info("auto_sync_mirror_missing", repo=full_name, job_id=active)
+            return {"mirror_missing": True, "job_id": active}
+
+        await mirror.fetch()
+        async with get_session() as session:
+            previous_heads = dict((
+                await session.execute(
+                    select(Branch.name, Branch.analyzed_commit_sha).where(
+                        Branch.repository_id == repo_id
                     )
                 )
-                branch = branch_result.scalar_one_or_none()
-                if branch:
-                    if head_sha:
-                        branch.head_commit_sha = head_sha
-                    branch.last_synced_at = datetime.now(timezone.utc)
-                    await session.commit()
-
-                # Touch Repository.updated_at so the dashboard shows freshness
-                repo_result = await session.execute(
-                    select(Repository).where(Repository.id == repo_id)
+            ).all())
+            job_rows = (
+                await session.execute(
+                    select(
+                        AnalysisJob.payload["branch_name"].as_string(),
+                        AnalysisJob.status,
+                        AnalysisJob.created_at,
+                    ).where(
+                        AnalysisJob.repository_id == repo_id,
+                        AnalysisJob.job_type == JobType.INCREMENTAL_INDEX,
+                    )
                 )
-                repo = repo_result.scalar_one_or_none()
-                if repo:
-                    repo.updated_at = datetime.now(timezone.utc)
-                    await session.commit()
-        except Exception as e:
-            logger.warning("auto_sync_update_failed", repo_id=repo_id, error=str(e))
-
-    async def _enqueue_if_idle(
-        self,
-        repo_id: str,
-        job_type_str: str,
-        commit_sha: str | None,
-    ) -> None:
-        """Enqueue a job only if no job of the same type is already queued/running.
-
-        This is the idempotency guard — calling it twice for the same repo
-        will not create duplicate work.
-        """
-        job_type = JobType(job_type_str)
-
-        async with get_session() as session:
-            # Check for any active (queued or running) job of the same type
-            existing = await session.execute(
-                select(AnalysisJob).where(
-                    AnalysisJob.repository_id == repo_id,
-                    AnalysisJob.job_type == job_type,
-                    AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            ).all()
+        active_branches = {
+            name
+            for name, status, _created_at in job_rows
+            if name and status in (JobStatus.QUEUED, JobStatus.RUNNING)
+        }
+        latest_job_at: dict[str, str] = {}
+        for name, _status, created_at in job_rows:
+            if name:
+                latest_job_at[name] = max(
+                    latest_job_at.get(name, ""),
+                    created_at.isoformat(),
                 )
-            )
-            if existing.scalar_one_or_none():
-                logger.debug("auto_sync_job_already_active", repo_id=repo_id, job_type=job_type_str)
-                return
 
-            # Create the job record
-            job_id = uuid4().hex
-            job = AnalysisJob(
-                id=job_id,
-                repository_id=repo_id,
-                job_type=job_type,
-                status=JobStatus.QUEUED,
-                commit_sha=commit_sha,
-            )
-            session.add(job)
-            await session.commit()
+        discovery, changed = await persist_branch_discovery(mirror, repo_id)
+        remote_by_name = {branch.name: branch for branch in discovery.branches}
+        scheduled: list[dict] = []
 
-        # Push onto the worker queue
-        from prism.worker.tasks import get_job_queue
-        queue = get_job_queue()
-        await queue.enqueue({
-            "job_id": job_id,
-            "job_type": job_type.value,
-            "repository_id": repo_id,
-            "commit_sha": commit_sha,
-            "pr_id": None,
-            "base_sha": None,
-            "head_sha": commit_sha,
-            "pr_info": {},
-        })
+        def role_rank(branch_name: str) -> int:
+            if branch_name == repo_info.get("selected_branch"):
+                return 0
+            if branch_name == repo_info.get("default_branch"):
+                return 1
+            if branch_name == repo_info.get("production_branch"):
+                return 2
+            if branch_name == repo_info.get("security_review_branch"):
+                return 3
+            return 4
+
+        candidates = sorted(
+            (name for name in changed if name not in active_branches),
+            key=lambda name: (
+                role_rank(name),
+                latest_job_at.get(name, ""),
+                name,
+            ),
+        )
+        batch_size = max(1, get_settings().sync_branch_batch_size)
+        selected_branches = candidates[:batch_size]
+        for branch_name in selected_branches:
+            remote = remote_by_name.get(branch_name)
+            if not remote:
+                continue
+            job_id = await create_and_enqueue_job(
+                repo_id,
+                JobType.INCREMENTAL_INDEX,
+                commit_sha=remote.head_sha,
+                branch_name=branch_name,
+                previous_head_sha=previous_heads.get(branch_name),
+                idempotency_key=(
+                    f"incremental:{repo_id}:{branch_name}:{remote.head_sha}:{ANALYZER_VERSION}"
+                ),
+                retry_terminal=True,
+            )
+            scheduled.append({
+                "branch": branch_name,
+                "commit_sha": remote.head_sha,
+                "job_id": job_id,
+            })
 
         logger.info(
-            "auto_sync_job_enqueued",
-            repo_id=repo_id,
-            job_type=job_type_str,
-            job_id=job_id,
-            sha=(commit_sha or "")[:12],
+            "auto_sync_branches_checked",
+            repo=full_name,
+            branches=len(discovery.branches),
+            changed=len(changed),
+            scheduled=len(scheduled),
+            deferred=max(0, len(candidates) - len(scheduled)),
+            discovery_errors=len(discovery.errors),
         )
+        return {
+            "branches_discovered": len(discovery.branches),
+            "branches_changed": len(changed),
+            "scheduled": scheduled,
+            "deferred": max(0, len(candidates) - len(scheduled)),
+            "discovery_errors": discovery.errors,
+        }
 
 
 # ── Singleton ───────────────────────────────────────────────

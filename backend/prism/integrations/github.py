@@ -25,9 +25,14 @@ def verify_github_signature(payload_body: bytes, signature_header: str | None) -
     settings = get_settings()
     secret = settings.github_webhook_secret or settings.webhook_secret
     if not secret or secret == "change-me-to-a-random-secret":
-        # In development, skip verification if no real secret set
-        logger.warning("webhook_secret_not_set", message="Skipping signature verification — no webhook secret configured")
-        return True
+        if settings.allow_insecure_webhooks:
+            logger.warning(
+                "webhook_secret_not_set",
+                message="Unsigned webhooks are explicitly enabled for local development.",
+            )
+            return True
+        logger.error("webhook_secret_not_set", message="Rejecting webhook without a configured secret.")
+        return False
 
     if not signature_header:
         return False

@@ -10,6 +10,7 @@ These are PRISM tool contracts, not assumed third-party APIs.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Protocol
 
 from prism.core.git_mirror import GitMirror, detect_language
@@ -18,6 +19,11 @@ from prism.logging_config import get_logger
 from prism.models import RelationType
 
 logger = get_logger("prism.mcp")
+
+
+def _line_excerpt(content: str, start: int, end: int) -> str:
+    lines = content.split("\n")
+    return "\n".join(lines[max(0, start - 1):end])
 
 
 class ToolContext:
@@ -33,11 +39,17 @@ class ToolContext:
         repository_id: str,
         commit_sha: str,
         allowed_branch: str | None = None,
+        analysis_coverage: dict[str, Any] | None = None,
+        security_findings: list[dict[str, Any]] | None = None,
+        scanner_results: list[dict[str, Any]] | None = None,
     ):
         self.mirror = mirror
         self.repository_id = repository_id
         self.commit_sha = commit_sha
         self.allowed_branch = allowed_branch
+        self.analysis_coverage = analysis_coverage
+        self.security_findings = security_findings or []
+        self.scanner_results = scanner_results or []
 
     def validate_commit(self, commit_sha: str | None) -> str:
         """Ensure the requested commit matches the authorized scope."""
@@ -171,8 +183,9 @@ class GetSymbolDefinitionTool:
         indexed = await CodeIndexer().index_file(file_path, content, ctx.mirror)
         for sym in indexed.symbols:
             if sym.name == symbol_name:
-                lines = content.split("\n")
-                definition = "\n".join(lines[max(0, sym.start_line - 1):sym.end_line])
+                definition = await asyncio.to_thread(
+                    _line_excerpt, content, sym.start_line, sym.end_line
+                )
                 return {
                     "found": True,
                     "name": sym.name,
@@ -277,11 +290,21 @@ class GetExistingSecurityFindingsTool:
 
     async def execute(self, ctx: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         commit_sha = ctx.validate_commit(arguments.get("commit_sha"))
+        scanners = sorted({
+            str(item.get("scanner_type"))
+            for item in ctx.scanner_results
+            if item.get("scanner_type")
+        })
         return {
             "commit_sha": commit_sha,
-            "findings": [],
-            "scanners_configured": [],
-            "note": "No scanner findings available. Configure Coverity or Black Duck integration to populate this data.",
+            "findings": ctx.security_findings,
+            "scanner_results": ctx.scanner_results,
+            "scanners_configured": scanners,
+            "note": (
+                "Persisted findings are review context, not complete vulnerability coverage."
+                if ctx.security_findings or ctx.scanner_results
+                else "No persisted findings or scanner results are available for this commit."
+            ),
         }
 
 
@@ -290,14 +313,17 @@ class GetAnalysisCoverageTool:
     description = "Get the analysis coverage report for a review — what was checked and what remains."
 
     async def execute(self, ctx: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
+        commit_sha = ctx.validate_commit(arguments.get("commit_sha"))
+        if ctx.analysis_coverage:
+            return {"commit_sha": commit_sha, **ctx.analysis_coverage}
         return {
-            "files_analyzed": arguments.get("files_count", 0),
-            "symbols_analyzed": arguments.get("symbols_count", 0),
-            "scanners_run": False,
-            "tests_found": arguments.get("tests_count", 0),
+            "commit_sha": commit_sha,
+            "files_analyzed": None,
+            "symbols_analyzed": None,
+            "tests_found": None,
             "complete": False,
-            "incomplete_items": ["scanner_results"],
-            "note": "Coverage depends on the review run. This is a placeholder.",
+            "incomplete_items": ["persisted_review_report"],
+            "note": "No persisted review report is available; analysis coverage is unknown.",
         }
 
 
@@ -318,8 +344,7 @@ class GetEvidenceForFindingTool:
         if not content:
             return {"evidence": [], "note": "File not found at this commit."}
 
-        lines = content.split("\n")
-        snippet = "\n".join(lines[max(0, line_start - 1):line_end])
+        snippet = await asyncio.to_thread(_line_excerpt, content, line_start, line_end)
 
         return {
             "evidence": [
