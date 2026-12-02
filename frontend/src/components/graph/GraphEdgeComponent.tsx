@@ -4,7 +4,7 @@ import { memo, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  getSmoothStepPath,
+  getBezierPath,
   type EdgeProps,
 } from "reactflow";
 import { EDGE_TYPE_META, EVIDENCE_META, type RelationType, type EvidenceClass } from "@/lib/graphTypes";
@@ -17,6 +17,14 @@ export type GraphEdgeData = {
   target_file?: string | null;
   source_symbol?: string | null;
   target_symbol?: string | null;
+  evidence?: string | null;
+  relationship_count?: number;
+  impact_kind?: "changed" | "indirect";
+  dependency_hop?: number;
+  /** Optional accent so hub spokes take the colour of the area they reach. */
+  accent?: string;
+  /** Route computed by the layout engine. Falls back to a bezier curve. */
+  points?: { x: number; y: number }[] | null;
   dimmed?: boolean;
   highlighted?: boolean;
 };
@@ -51,25 +59,33 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
   const isDimmed = data?.dimmed && !selected && !hovered;
   const isHighlighted = data?.highlighted || selected || hovered;
 
-  // Compute path
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
+  // Edges placed by ELK follow the route the engine chose, which keeps lines
+  // out of node cards. Edges spanning separate islands keep a soft curve.
+  const routed = data?.points && data.points.length >= 2 ? data.points : null;
+  const [curvePath, curveLabelX, curveLabelY] = getBezierPath({
     sourceX,
     sourceY,
     sourcePosition,
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 6,
+    curvature: 0.4,
   });
+  const edgePath = routed ? roundedPath(routed) : curvePath;
+  const labelPoint = routed ? routed[Math.floor(routed.length / 2)] : null;
+  const labelX = labelPoint?.x ?? curveLabelX;
+  const labelY = labelPoint?.y ?? curveLabelY;
 
+  const baseColor = data?.accent ?? meta.color;
   const strokeColor = isDimmed
     ? "#1e2530"
     : isHighlighted
-    ? meta.color
-    : `${meta.color}77`;
+    ? baseColor
+    : `${baseColor}77`;
 
-  const strokeWidth = isHighlighted ? 1.5 : 0.75;
-  const opacity = isDimmed ? 0.15 : isHighlighted ? 1 : 0.5;
+  const strokeWidth = isHighlighted ? 1.8 : 0.9;
+  const opacity = isDimmed ? 0.12 : isHighlighted ? 1 : 0.45;
+  const flowing = isHighlighted && (meta.dashed || evClass === "inferred");
 
   // Build plain-English edge explanation
   const explanation = buildExplanation(relType, evClass, data);
@@ -97,12 +113,18 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
         style={{
           stroke: strokeColor,
           strokeWidth,
-          strokeDasharray: meta.dashed || evClass === "inferred" ? "4 3" : undefined,
+          strokeDasharray:
+            flowing ? "7 5" : meta.dashed || evClass === "inferred" ? "4 3" : undefined,
+          animation: flowing ? "prism-edge-flow 0.9s linear infinite" : undefined,
           opacity,
-          transition: "all 0.15s ease",
+          strokeLinejoin: routed ? "round" : undefined,
+          strokeLinecap: routed ? "round" : undefined,
+          // Keep lines visible when the whole map is zoomed out to fit.
+          vectorEffect: "non-scaling-stroke",
+          transition: "stroke 0.15s ease, opacity 0.15s ease",
           cursor: "pointer",
         }}
-        interactionWidth={12}
+        interactionWidth={14}
       />
 
       {/* Invisible wider hit area for hover */}
@@ -150,6 +172,12 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
               {/* Plain-English explanation */}
               <p className="text-[11px] text-slate-300 leading-snug">{explanation}</p>
 
+              {(data?.impact_kind || data?.dependency_hop) && (
+                <p className="mt-1 text-[10px] text-amber-300">
+                  {data?.impact_kind === "changed" ? "Touches a changed file" : `Possible downstream impact · ${data?.dependency_hop ?? 2} hop${data?.dependency_hop === 1 ? "" : "s"}`}
+                </p>
+              )}
+
               {/* Source evidence */}
               {data?.source_file && (
                 <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-[10px] text-slate-500 font-mono truncate">
@@ -157,6 +185,8 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
                   {data?.line_number ? `:${data.line_number}` : ""}
                 </div>
               )}
+              {data?.evidence && <p className="mt-1 text-[10px] leading-snug text-slate-500">{data.evidence}</p>}
+              {(data?.relationship_count ?? 0) > 1 && <p className="mt-1 text-[10px] text-slate-600">{data?.relationship_count} recorded links</p>}
             </div>
           </div>
         </EdgeLabelRenderer>
@@ -186,6 +216,27 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
   );
 });
 
+function roundedPath(points: { x: number; y: number }[], radius = 10): string {
+  const first = points[0];
+  let d = `M ${first.x} ${first.y}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = points[i - 1];
+    const cur = points[i];
+    const next = points[i + 1];
+    const inLen = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const outLen = Math.hypot(next.x - cur.x, next.y - cur.y);
+    if (inLen < 0.5 || outLen < 0.5) continue;
+    const r = Math.min(radius, inLen / 2, outLen / 2);
+    const enterX = cur.x - ((cur.x - prev.x) / inLen) * r;
+    const enterY = cur.y - ((cur.y - prev.y) / inLen) * r;
+    const exitX = cur.x + ((next.x - cur.x) / outLen) * r;
+    const exitY = cur.y + ((next.y - cur.y) / outLen) * r;
+    d += ` L ${enterX} ${enterY} Q ${cur.x} ${cur.y} ${exitX} ${exitY}`;
+  }
+  const last = points[points.length - 1];
+  return `${d} L ${last.x} ${last.y}`;
+}
+
 function buildExplanation(
   relType: RelationType,
   evClass: EvidenceClass,
@@ -204,19 +255,24 @@ function buildExplanation(
       : "";
 
   const map: Record<RelationType, string> = {
+    contains: `${src} contains ${tgt} as a child component.`,
     imports: `${src} imports ${tgt}, making its exports available.`,
     calls: `${src} calls ${tgt} directly. ${certaintyNote}`,
     references: `${src} references ${tgt}. ${certaintyNote}`,
-    contains: `${src} contains ${tgt} as a child component.`,
     implements: `${src} implements the contract defined by ${tgt}.`,
-    inherits: `${src} inherits from ${tgt}.`,
     depends_on: `${src} depends on ${tgt}. Changes to ${tgt} may affect ${src}.`,
-    invokes_api: `${src} invokes an API exposed by ${tgt}.`,
-    reads_config: `${src} reads configuration from ${tgt}.`,
-    writes_data: `${src} writes data that ${tgt} processes or stores.`,
+    exposes_api: `${src} exposes an API provided by ${tgt}.`,
+    exposes: `${src} exposes ${tgt}.`,
     tested_by: `${tgt} contains tests that verify the behavior of ${src}.`,
+    tests: `${src} tests ${tgt}.`,
+    affected_by: `${src} may be affected by changes to ${tgt}. ${certaintyNote}`,
     protected_by: `${src} is protected by a security control in ${tgt}.`,
-    potentially_affected_by: `${src} may be affected by changes to ${tgt}. This is an inferred relationship.`,
+    reads_from: `${src} reads data from ${tgt}.`,
+    writes_to: `${src} writes data to ${tgt}.`,
+    handles: `${src} handles ${tgt}.`,
+    modifies: `${src} modifies ${tgt}.`,
+    introduces: `${src} introduces ${tgt}.`,
+    removes: `${src} removes ${tgt}.`,
   };
 
   return map[relType] ?? `${src} is related to ${tgt}. ${certaintyNote}`;

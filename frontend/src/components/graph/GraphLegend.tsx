@@ -1,39 +1,51 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronUp, Info } from "lucide-react";
+import { ChevronUp, Info } from "lucide-react";
 import { NODE_TYPE_META, EDGE_TYPE_META, EVIDENCE_META } from "@/lib/graphTypes";
 
 /**
  * Scrollable, always-accessible legend panel.
- * Sits in a fixed position in the graph's bottom-left corner.
- * Has its own scroll area so it never overflows the graph canvas.
+ * Collapses to a small icon so it never covers the map until opened.
  */
 export function GraphLegend() {
-  const [open, setOpen] = useState(true); // open by default
+  const [open, setOpen] = useState(false);
+
+  if (!open) {
+    return (
+      <button
+        onClick={() => setOpen(true)}
+        title="Show legend"
+        className="flex h-7 w-7 items-center justify-center rounded-full border backdrop-blur-sm transition-colors hover:border-teal-400/40"
+        style={{ backgroundColor: "rgba(8,12,17,0.92)", borderColor: "#16202a" }}
+      >
+        <Info className="h-3.5 w-3.5 text-teal-400" />
+      </button>
+    );
+  }
 
   return (
     <div
-      className="rounded-lg border overflow-hidden flex flex-col"
+      className="rounded-lg border overflow-hidden flex flex-col backdrop-blur-sm"
       style={{
-        backgroundColor: "#09090d",
-        borderColor: "#1a1f28",
-        maxHeight: open ? 360 : 36,
-        width: 190,
+        backgroundColor: "rgba(8,12,17,0.92)",
+        borderColor: "#16202a",
+        maxHeight: 340,
+        width: 176,
         transition: "max-height 0.2s ease",
       }}
     >
-      {/* Header — always visible, click to toggle */}
+      {/* Header — click to collapse */}
       <button
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(false)}
         className="flex items-center justify-between w-full px-3 py-2 text-xs text-slate-300 hover:text-white transition-colors shrink-0 border-b"
-        style={{ borderColor: open ? "#1a1f28" : "transparent" }}
+        style={{ borderColor: "#1a1f28" }}
       >
         <span className="font-semibold flex items-center gap-1.5">
           <Info className="h-3 w-3 text-teal-400" />
           Legend
         </span>
-        {open ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+        <ChevronUp className="h-3 w-3" />
       </button>
 
       {/* Scrollable content area */}
@@ -55,8 +67,10 @@ export function GraphLegend() {
                   "class",
                   "function",
                   "method",
+                  "interface",
                   "endpoint",
-                  "security_control",
+                  "database_model",
+                  "service",
                   "test",
                   "config",
                 ] as const
@@ -84,12 +98,17 @@ export function GraphLegend() {
             <div className="space-y-1">
               {(
                 [
+                  "contains",
                   "imports",
                   "calls",
+                  "references",
                   "depends_on",
+                  "exposes_api",
                   "tested_by",
+                  "affected_by",
                   "protected_by",
-                  "potentially_affected_by",
+                  "reads_from",
+                  "writes_to",
                 ] as const
               ).map((type) => {
                 const m = EDGE_TYPE_META[type];

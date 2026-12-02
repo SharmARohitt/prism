@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
@@ -26,61 +20,431 @@ import ReactFlow, {
 import "reactflow/dist/style.css";
 
 import { api } from "@/lib/api";
-import type { ArchGraphData, GraphLevel } from "@/lib/graphTypes";
-import { NODE_TYPE_META, EDGE_TYPE_META } from "@/lib/graphTypes";
-import { GraphNodeComponent, type GraphNodeData } from "./GraphNodeComponent";
+import type { ArchGraphData, ArchGraphEdge, ArchGraphNode, CommitImpactGraph, GraphLevel } from "@/lib/graphTypes";
+import { NODE_TYPE_META, EDGE_TYPE_META, isCommitImpactGraph } from "@/lib/graphTypes";
+import {
+  GraphNodeComponent,
+  moduleAccent,
+  type GraphNodeData,
+} from "./GraphNodeComponent";
 import { GraphEdgeComponent } from "./GraphEdgeComponent";
+import { GraphHubComponent, type GraphHubData } from "./GraphHubComponent";
+import { GraphClusterComponent, type GraphClusterData } from "./GraphClusterComponent";
 import { NodeDetailsPanel } from "./NodeDetailsPanel";
 import { GraphSearch } from "./GraphSearch";
 import { GraphLegend } from "./GraphLegend";
+import {
+  layoutWithElk,
+  offsetPoints,
+  type ElkPoint,
+  type PlacedNode,
+} from "./elkLayout";
 import {
   Loader2,
   AlertTriangle,
   Layers,
   FileCode,
   Braces,
+  GitCommitHorizontal,
   RefreshCw,
   Maximize2,
   ShieldAlert,
   Info,
+  Sparkles,
+  MousePointerClick,
+  ArrowRight,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, shortSha } from "@/lib/utils";
 
 // ── React Flow node/edge type maps ─────────────────────────
 
-const NODE_TYPES = { custom: GraphNodeComponent };
+const NODE_TYPES = {
+  custom: GraphNodeComponent,
+  hub: GraphHubComponent,
+  cluster: GraphClusterComponent,
+};
 const EDGE_TYPES = { custom: GraphEdgeComponent };
 
-// ── Dagre layout ───────────────────────────────────────────
+// ── Sizing ─────────────────────────────────────────────────
 
-async function applyDagreLayout(
-  nodes: Node[],
-  edges: Edge[],
-  level: string,
-): Promise<Node[]> {
-  // Dynamic import so it doesn't bloat SSR
-  const dagre = await import("dagre").then((m) => m.default ?? m);
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
+const MAP_NODE_W = 186;
+const MAP_NODE_H = 84;
+const HUB_W = 236;
+const HUB_H = 148;
+const NODE_W = 176;
+const DENSE_NODE_W = 168;
+const NODE_H = 64;
+const CLUSTER_PAD = 16;
+const CLUSTER_HEADER = 38;
+const CLUSTER_PAD_BOTTOM = 10;
+const CLUSTER_GAP = 44;
+const MAX_ROW_WIDTH = 1460;
 
-  // Use TB (top-to-bottom) for file and symbol levels so nodes stack
-  // vertically instead of spreading in one long horizontal line.
-  // LR (left-to-right) is fine for module level (usually 2-3 modules).
-  const rankdir = level === "module" ? "LR" : "TB";
-  const ranksep = level === "module" ? 80 : 60;
-  const nodesep = level === "module" ? 40 : 25;
+const FILE_PER_AREA = 10;
+const FILE_AREA_LIMIT = 14;
+const SYMBOL_PER_AREA = 8;
+const SYMBOL_AREA_LIMIT = 12;
 
-  g.setGraph({ rankdir, ranksep, nodesep, edgesep: 15, marginx: 20, marginy: 20 });
+interface BuiltGraph {
+  nodes: Node[];
+  edges: Edge[];
+  shownSymbols: number;
+}
 
-  nodes.forEach((n) => g.setNode(n.id, { width: 180, height: 52 }));
-  edges.forEach((e) => g.setEdge(e.source, e.target));
+interface InnerLayout {
+  positions: Map<string, PlacedNode>;
+  points: Map<string, ElkPoint[]>;
+  width: number;
+  height: number;
+}
 
-  dagre.layout(g);
+function degree(node: ArchGraphNode): number {
+  return (node.incoming_count ?? 0) + (node.outgoing_count ?? 0);
+}
 
-  return nodes.map((n) => {
-    const pos = g.node(n.id);
-    return { ...n, position: { x: pos.x - 90, y: pos.y - 26 } };
+function shortPath(path: string | null): string {
+  if (!path) return "";
+  const parts = path.split("/");
+  return parts.length > 1 ? parts.slice(0, -1).join("/") : path;
+}
+
+function shortModule(module: string | null): string {
+  if (!module) return "Project root";
+  return module.split("/").filter(Boolean).pop() ?? module;
+}
+
+function makeEdge(edge: ArchGraphEdge, points: ElkPoint[] | null): Edge {
+  const color = EDGE_TYPE_META[edge.relation_type]?.color ?? "#5eead4";
+  return {
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    type: "custom",
+    data: {
+      relation_type: edge.relation_type,
+      evidence_class: edge.evidence_class,
+      line_number: edge.line_number,
+      source_file: edge.source_file,
+      target_file: edge.target_file,
+      source_symbol: edge.source_symbol,
+      target_symbol: edge.target_symbol,
+      evidence: edge.evidence,
+      relationship_count: edge.relationship_count,
+      impact_kind: edge.impact_kind,
+      dependency_hop: edge.dependency_hop,
+      points,
+      dimmed: false,
+      highlighted: edge.impact_kind === "changed",
+    },
+    markerEnd: {
+      type: MarkerType.ArrowClosed,
+      width: 9,
+      height: 9,
+      color: `${color}aa`,
+    },
+  };
+}
+
+// ── Module view: the project flows into its areas ──────────
+//
+// ELK places the project card first, then the areas it contains, and routes
+// the links between areas around the cards instead of through them.
+
+function visibleModuleNodes(
+  data: ArchGraphData,
+  showDeadCode: boolean,
+  impactMode: boolean,
+): ArchGraphNode[] {
+  return data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
+}
+
+async function buildModuleLayout(
+  data: ArchGraphData,
+  repoName: string,
+  showDeadCode: boolean,
+  impactMode: boolean,
+): Promise<BuiltGraph> {
+  const modules = visibleModuleNodes(data, showDeadCode, impactMode);
+  if (modules.length === 0) return { nodes: [], edges: [], shownSymbols: 0 };
+  const moduleIds = new Set(modules.map((m) => m.id));
+
+  const realEdges = data.edges.filter(
+    (edge) => moduleIds.has(edge.source) && moduleIds.has(edge.target),
+  );
+  const spokes = modules.map((mod) => ({
+    id: `hub-${mod.id}`,
+    source: "__project__",
+    target: mod.id,
+  }));
+
+  const layout = await layoutWithElk(
+    [
+      { id: "__project__", width: HUB_W, height: HUB_H },
+      ...modules.map((mod) => ({ id: mod.id, width: MAP_NODE_W, height: MAP_NODE_H })),
+    ],
+    [...spokes, ...realEdges.map((e) => ({ id: e.id, source: e.source, target: e.target }))],
+    "DOWN",
+    40,
+  );
+
+  const hubPos = layout.nodes.get("__project__") ?? { x: 0, y: 0 };
+  const nodes: Node[] = [
+    {
+      id: "__project__",
+      type: "hub",
+      position: { x: hubPos.x, y: hubPos.y },
+      width: HUB_W,
+      height: HUB_H,
+      data: {
+        name: repoName || "This project",
+        areas: modules.length,
+        symbols: data.total_symbols,
+        files: data.total_files,
+        links: realEdges.length,
+      } satisfies GraphHubData,
+      style: { width: HUB_W, height: HUB_H },
+      draggable: false,
+      selectable: false,
+      zIndex: 2,
+    },
+  ];
+
+  modules.forEach((mod) => {
+    const pos = layout.nodes.get(mod.id);
+    if (!pos) return;
+    nodes.push({
+      id: mod.id,
+      type: "custom",
+      position: { x: pos.x, y: pos.y },
+      width: MAP_NODE_W,
+      height: MAP_NODE_H,
+      data: {
+        ...mod,
+        dimmed: false,
+        changed: Boolean(mod.is_changed),
+        selected: false,
+        is_possibly_dead: mod.is_possibly_dead ?? false,
+        accent: moduleAccent(mod.module ?? mod.label),
+        context: mod.language ?? shortModule(mod.module),
+      } satisfies GraphNodeData,
+      style: { width: MAP_NODE_W, height: MAP_NODE_H },
+      zIndex: 1,
+    });
   });
+
+  const edges: Edge[] = [];
+
+  // The centre connects to every area, so the map still shows structure even
+  // when the analyser found no relationships between areas.
+  modules.forEach((mod) => {
+    const accent = moduleAccent(mod.module ?? mod.label);
+    const id = `hub-${mod.id}`;
+    edges.push({
+      id,
+      source: "__project__",
+      target: mod.id,
+      type: "custom",
+      data: {
+        relation_type: "contains",
+        evidence_class: "statically_verified",
+        source_file: null,
+        target_file: mod.file_path,
+        source_symbol: repoName,
+        target_symbol: mod.label,
+        accent,
+        points: layout.edgePoints.get(id) ?? null,
+        dimmed: false,
+        highlighted: false,
+        quiet: true,
+      },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 8, height: 8, color: `${accent}88` },
+    });
+  });
+
+  realEdges.forEach((edge) => edges.push(makeEdge(edge, layout.edgePoints.get(edge.id) ?? null)));
+
+  return { nodes, edges, shownSymbols: 0 };
+}
+
+// ── File/symbol view: one island per area, ELK inside islands ─
+
+function gridInner(members: ArchGraphNode[], nodeW: number): InnerLayout {
+  const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
+  const gapX = 14;
+  const gapY = 12;
+  const positions = new Map<string, PlacedNode>();
+  members.forEach((member, i) => {
+    positions.set(member.id, {
+      x: CLUSTER_PAD + (i % cols) * (nodeW + gapX),
+      y: CLUSTER_PAD + Math.floor(i / cols) * (NODE_H + gapY),
+      width: nodeW,
+      height: NODE_H,
+    });
+  });
+  const rows = Math.ceil(members.length / cols);
+  return {
+    positions,
+    points: new Map(),
+    width: cols * nodeW + (cols - 1) * gapX + CLUSTER_PAD * 2,
+    height: rows * NODE_H + (rows - 1) * gapY + CLUSTER_PAD * 2,
+  };
+}
+
+async function buildClusterLayout(
+  data: ArchGraphData,
+  level: GraphLevel,
+  showDeadCode: boolean,
+  impactMode: boolean,
+): Promise<BuiltGraph> {
+  const visible = data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
+  const nodeW = level === "symbol" ? DENSE_NODE_W : NODE_W;
+
+  const groups = new Map<string, ArchGraphNode[]>();
+  for (const node of visible) {
+    const key = node.module || "(project root)";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(node);
+  }
+
+  // Rank areas so the busiest ones are always on screen, then cap how much
+  // each area contributes. Without the cap a single dense folder turns the
+  // picture into a wall of cards.
+  const perArea = level === "symbol" ? SYMBOL_PER_AREA : FILE_PER_AREA;
+  const areaLimit = level === "symbol" ? SYMBOL_AREA_LIMIT : FILE_AREA_LIMIT;
+  const ranked = [...groups.entries()]
+    .map(([module, members]) => ({
+      module,
+      members: [...members].sort((a, b) => degree(b) - degree(a)),
+    }))
+    .sort((a, b) => b.members.length - a.members.length || a.module.localeCompare(b.module))
+    .slice(0, areaLimit);
+  for (const group of ranked) {
+    group.members = group.members.slice(0, perArea);
+  }
+
+  const groupOf = new Map<string, string>();
+  for (const group of ranked) {
+    for (const member of group.members) groupOf.set(member.id, group.module);
+  }
+
+  const relatedEdges = data.edges.filter(
+    (edge) => groupOf.has(edge.source) && groupOf.has(edge.target),
+  );
+
+  const nodes: Node[] = [];
+  const edges: Edge[] = [];
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowHeight = 0;
+  let shown = 0;
+
+  for (const group of ranked) {
+    const module = group.module;
+    const color = moduleAccent(module);
+    const memberIds = new Set(group.members.map((m) => m.id));
+    const innerEdges = relatedEdges.filter(
+      (edge) => memberIds.has(edge.source) && memberIds.has(edge.target),
+    );
+
+    // ElK is only useful where there are links to route; an island of
+    // unrelated files reads better as a compact grid.
+    let inner: InnerLayout;
+    if (innerEdges.length > 0) {
+      const elk = await layoutWithElk(
+        group.members.map((m) => ({ id: m.id, width: nodeW, height: NODE_H })),
+        innerEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+        "DOWN",
+        CLUSTER_PAD,
+      );
+      inner = {
+        positions: elk.nodes,
+        points: elk.edgePoints,
+        width: elk.width,
+        height: elk.height,
+      };
+    } else {
+      inner = gridInner(group.members, nodeW);
+    }
+
+    const width = Math.max(inner.width + 8, 190);
+    const height = CLUSTER_HEADER + inner.height + CLUSTER_PAD_BOTTOM;
+
+    if (cursorX > 0 && cursorX + width > MAX_ROW_WIDTH) {
+      cursorX = 0;
+      cursorY += rowHeight + CLUSTER_GAP;
+      rowHeight = 0;
+    }
+
+    nodes.push({
+      id: `cluster:${module}`,
+      type: "cluster",
+      position: { x: cursorX, y: cursorY },
+      width,
+      height,
+      data: {
+        title: shortModule(module),
+        subtitle: module,
+        color,
+        count: group.members.length,
+        width,
+        height,
+      } satisfies GraphClusterData,
+      style: { width, height },
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      zIndex: 0,
+    });
+
+    for (const node of group.members) {
+      const pos = inner.positions.get(node.id);
+      if (!pos) continue;
+      nodes.push({
+        id: node.id,
+        type: "custom",
+        position: { x: cursorX + pos.x, y: cursorY + CLUSTER_HEADER + pos.y },
+        width: nodeW,
+        height: NODE_H,
+        data: {
+          ...node,
+          dimmed: false,
+          changed: Boolean(node.is_changed),
+          selected: false,
+          is_possibly_dead: node.is_possibly_dead ?? false,
+          accent: color,
+          context:
+            level === "file"
+              ? shortPath(node.file_path)
+              : (node.file_path?.split("/").pop() ?? ""),
+        } satisfies GraphNodeData,
+        style: { width: nodeW, height: NODE_H },
+        zIndex: 1,
+      });
+    }
+
+    for (const edge of innerEdges) {
+      const points = inner.points.get(edge.id);
+      edges.push(
+        makeEdge(
+          edge,
+          points ? offsetPoints(points, cursorX, cursorY + CLUSTER_HEADER) : null,
+        ),
+      );
+    }
+
+    cursorX += width + CLUSTER_GAP;
+    rowHeight = Math.max(rowHeight, height);
+    shown += group.members.length;
+  }
+
+  // Links that cross islands are not projected onto the islands; a curve from
+  // card to card is enough and stays readable at every zoom level.
+  for (const edge of relatedEdges) {
+    if (groupOf.get(edge.source) === groupOf.get(edge.target)) continue;
+    edges.push(makeEdge(edge, null));
+  }
+
+  return { nodes, edges, shownSymbols: level === "symbol" ? shown : 0 };
 }
 
 // ── Level config ───────────────────────────────────────────
@@ -88,209 +452,277 @@ async function applyDagreLayout(
 const LEVELS: { id: GraphLevel; label: string; icon: React.ReactNode; description: string }[] = [
   {
     id: "module",
-    label: "Modules",
+    label: "Map",
     icon: <Layers className="h-3.5 w-3.5" />,
-    description: "Grouped by directory — high-level architecture",
+    description: "The whole project as areas around its centre",
   },
   {
     id: "file",
     label: "Files",
     icon: <FileCode className="h-3.5 w-3.5" />,
-    description: "Individual source files and their imports",
+    description: "Files grouped by area, with links between them",
   },
   {
     id: "symbol",
-    label: "Symbols",
+    label: "Parts",
     icon: <Braces className="h-3.5 w-3.5" />,
-    description: "Functions, classes and direct call relationships",
+    description: "The most connected functions, classes and methods",
   },
 ];
+
+const EMPTY_COPY: Record<GraphLevel, { title: string; hint: string }> = {
+  module: {
+    title: "No folders to map yet.",
+    hint: "Wait for indexing to finish, then press refresh.",
+  },
+  file: {
+    title: "This project has no files to show yet.",
+    hint: "Wait for indexing to finish, or open the Map view.",
+  },
+  symbol: {
+    title: "No functions or classes were found here.",
+    hint: "The Map view still shows how this project is organised.",
+  },
+};
 
 // ── Main component ─────────────────────────────────────────
 
 interface ArchitectureGraphProps {
   repoId: string;
+  repoName?: string;
+  branch?: string;
+  commitSha?: string;
   className?: string;
 }
 
-export function ArchitectureGraph({ repoId, className }: ArchitectureGraphProps) {
+export function ArchitectureGraph({ repoId, repoName = "", branch, commitSha, className }: ArchitectureGraphProps) {
   return (
     <ReactFlowProvider>
-      <ArchitectureGraphInner repoId={repoId} className={className} />
+      <ArchitectureGraphInner repoId={repoId} repoName={repoName} branch={branch} commitSha={commitSha} className={className} />
     </ReactFlowProvider>
   );
 }
 
-function ArchitectureGraphInner({ repoId, className }: ArchitectureGraphProps) {
+function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, className }: ArchitectureGraphProps) {
   const { fitView } = useReactFlow();
 
-  const [level, setLevel] = useState<GraphLevel>("module");
-  const [graphData, setGraphData] = useState<ArchGraphData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState<GraphLevel>(commitSha ? "file" : "module");
+  const [limit, setLimit] = useState(300);
+  const requestKey = JSON.stringify([repoId, branch, commitSha, level, limit]);
+  const [graphState, setGraphState] = useState<{ key: string; data: ArchGraphData | CommitImpactGraph } | null>(null);
+  const [requestStatus, setRequestStatus] = useState({ key: requestKey, loading: true, error: null as string | null });
+  const [layingOut, setLayingOut] = useState(false);
 
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
+  const [layoutTick, setLayoutTick] = useState(0);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [highlightedNodeIds, setHighlightedNodeIds] = useState<Set<string>>(new Set());
-  const [highlightedEdgeIds, setHighlightedEdgeIds] = useState<Set<string>>(new Set());
-  const [showDeadCode, setShowDeadCode] = useState(true);
+  const [showDeadCode, setShowDeadCode] = useState(false);
+  const [shownSymbols, setShownSymbols] = useState(0);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const graphRequestRef = useRef(0);
+  const requestKeyRef = useRef(requestKey);
+  requestKeyRef.current = requestKey;
+  const graphData = graphState?.key === requestKey ? graphState.data : null;
+  const loading = Boolean(branch) && (requestStatus.key !== requestKey || requestStatus.loading);
+  const error = requestStatus.key === requestKey ? requestStatus.error : null;
 
-  const hasLayout = useRef(false);
+  const fitOptions = useMemo(
+    () => ({ padding: level === "module" ? 0.14 : 0.08, maxZoom: 1.05, duration: 0 }),
+    [level],
+  );
+
+  // The toolbar wraps to two rows as text settles, which changes the canvas
+  // height after the first fit. Re-fit whenever the canvas actually resizes.
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        if (Math.abs(w - lastW) < 4 && Math.abs(h - lastH) < 4) return;
+        lastW = w;
+        lastH = h;
+        fitView(fitOptions);
+      });
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [fitView, fitOptions]);
+
+  // React Flow measures nodes after they render, so wait a frame before
+  // framing the finished layout.
+  useEffect(() => {
+    if (layoutTick === 0) return;
+    let raf = 0;
+    const timer = window.setTimeout(() => {
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => fitView(fitOptions));
+      });
+    }, 60);
+    return () => {
+      window.clearTimeout(timer);
+      cancelAnimationFrame(raf);
+    };
+  }, [layoutTick, fitView, fitOptions]);
 
   // ── Fetch graph data ──────────────────────────────────────
 
   const fetchGraph = useCallback(
     async (lvl: GraphLevel) => {
-      setLoading(true);
-      setError(null);
+      const requestId = ++graphRequestRef.current;
+      const key = JSON.stringify([repoId, branch, commitSha, lvl, limit]);
+      setGraphState(null);
+      setNodes([]);
+      setEdges([]);
       setSelectedNodeId(null);
-      setHighlightedNodeIds(new Set());
-      setHighlightedEdgeIds(new Set());
-      hasLayout.current = false;
+      setLayingOut(false);
+      if (!branch) {
+        setRequestStatus({ key, loading: false, error: null });
+        return;
+      }
+      setRequestStatus({ key, loading: true, error: null });
       try {
-        const data = await api.getArchitectureGraph(repoId, lvl, 300);
-        setGraphData(data);
+        const scope = { branch, commitSha };
+        const data = commitSha
+          ? await api.getCommitImpact(repoId, commitSha, branch, limit)
+          : await api.getArchitectureGraph(repoId, lvl, limit, scope);
+        if (requestId !== graphRequestRef.current || key !== requestKeyRef.current) return;
+        setLayingOut(true);
+        setGraphState({ key, data });
+        setRequestStatus({ key, loading: false, error: null });
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to load graph");
-      } finally {
-        setLoading(false);
+        if (requestId !== graphRequestRef.current || key !== requestKeyRef.current) return;
+        setRequestStatus({ key, loading: false, error: e instanceof Error ? e.message : "Failed to load graph" });
       }
     },
-    [repoId],
+    [repoId, branch, commitSha, limit],
   );
+
+  useEffect(() => {
+    if (commitSha) setLevel("file");
+  }, [commitSha]);
 
   useEffect(() => {
     fetchGraph(level);
   }, [level, fetchGraph]);
 
-  // ── Convert API data → React Flow nodes+edges ─────────────
+  useEffect(() => () => {
+    graphRequestRef.current += 1;
+  }, []);
+
+  // Parts with no detected links are hidden by default. If the index found no
+  // links at all, hiding them would leave an empty picture, so show them.
+  useEffect(() => {
+    if (!graphData || showDeadCode || commitSha) return;
+    if (level !== "symbol" || graphData.level !== level) return;
+    const linked = graphData.nodes.filter((n) => degree(n) > 0).length;
+    if (linked === 0 && graphData.nodes.length > 0) setShowDeadCode(true);
+  }, [graphData, showDeadCode, level, commitSha]);
+
+  // ── Build the layout for the current level ────────────────
 
   useEffect(() => {
     if (!graphData) return;
-
-    const rfNodes: Node<GraphNodeData>[] = graphData.nodes.map((n, i) => ({
-      id: n.id,
-      type: "custom",
-      position: { x: (i % 8) * 220, y: Math.floor(i / 8) * 80 }, // initial grid
-      data: {
-        ...n,
-        dimmed: false,
-        changed: false,
-        selected: false,
-        is_possibly_dead: n.is_possibly_dead ?? false,
-      },
-      // Hide dead code nodes when toggle is off
-      hidden: !showDeadCode && (n.is_possibly_dead ?? false),
-    }));
-
-    const rfEdges: Edge[] = graphData.edges.map((e) => {
-      const meta = EDGE_TYPE_META[e.relation_type as keyof typeof EDGE_TYPE_META] ?? EDGE_TYPE_META["references"];
-      return {
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        type: "custom",
-        data: {
-          relation_type: e.relation_type,
-          evidence_class: e.evidence_class,
-          line_number: e.line_number,
-          source_file: e.source_file,
-          target_file: e.target_file,
-          source_symbol: e.source_symbol,
-          target_symbol: e.target_symbol,
-          dimmed: false,
-          highlighted: false,
-        },
-        style: { stroke: `${meta.color}66`, strokeWidth: 0.75 },
-        markerEnd: { type: MarkerType.ArrowClosed, width: 10, height: 10, color: `${meta.color}88` },
-        animated: false,
-      };
-    });
-
-    setNodes(rfNodes);
-    setEdges(rfEdges);
-
-    // Apply dagre layout once after data loads
-    if (!hasLayout.current) {
-      hasLayout.current = true;
-      applyDagreLayout(rfNodes, rfEdges, level).then((laid) => {
-        setNodes(laid);
-        setTimeout(() => fitView({ padding: 0.15, duration: 600 }), 50);
-      });
+    if (graphData.level !== level) {
+      setLayingOut(false);
+      return;
     }
-  }, [graphData, fitView, showDeadCode]);
+    let cancelled = false;
+    setLayingOut(true);
 
-  // ── Selection: highlight neighborhood, dim others ─────────
+    const build =
+      level === "module"
+        ? buildModuleLayout(graphData, repoName, showDeadCode, Boolean(commitSha))
+        : buildClusterLayout(graphData, level, showDeadCode, Boolean(commitSha));
 
-  const handleNodeSelect = useCallback(
-    (nodeId: string | null) => {
-      setSelectedNodeId(nodeId);
+    build
+      .then((layout) => {
+        if (cancelled) return;
+        setNodes(layout.nodes);
+        setEdges(layout.edges);
+        setShownSymbols(layout.shownSymbols);
+        setLayoutTick((t) => t + 1);
+      })
+      .catch((e) => {
+        if (cancelled || requestKey !== requestKeyRef.current) return;
+        setRequestStatus({ key: requestKey, loading: false, error: e instanceof Error ? e.message : "Failed to lay out the map" });
+      })
+      .finally(() => {
+        if (!cancelled) setLayingOut(false);
+      });
 
-      if (!nodeId) {
-        setHighlightedNodeIds(new Set());
-        setHighlightedEdgeIds(new Set());
-        setNodes((ns) =>
-          ns.map((n) => ({ ...n, data: { ...n.data, dimmed: false, selected: false } })),
-        );
-        setEdges((es) =>
-          es.map((e) => ({ ...e, data: { ...e.data, dimmed: false, highlighted: false } })),
-        );
-        return;
-      }
+    return () => {
+      cancelled = true;
+    };
+  }, [graphData, level, showDeadCode, repoName, commitSha, requestKey]);
 
-      // Find directly connected nodes and edges
+  // ── Selection: highlight neighbourhood, dim others ────────
+
+  const handleNodeSelect = useCallback((nodeId: string | null) => {
+    setSelectedNodeId(nodeId);
+
+    if (!nodeId) {
+      setNodes((ns) =>
+        ns.map((n) => ({ ...n, selected: false, data: { ...n.data, dimmed: false } })),
+      );
+      setEdges((es) => es.map((e) => ({ ...e, data: { ...e.data, dimmed: false, highlighted: false } })));
+      return;
+    }
+
+    setEdges((currentEdges) => {
       const connectedNodeIds = new Set<string>([nodeId]);
       const connectedEdgeIds = new Set<string>();
 
-      setEdges((currentEdges) => {
-        currentEdges.forEach((e) => {
-          if (e.source === nodeId || e.target === nodeId) {
-            connectedEdgeIds.add(e.id);
-            connectedNodeIds.add(e.source);
-            connectedNodeIds.add(e.target);
-          }
-        });
-
-        setHighlightedNodeIds(connectedNodeIds);
-        setHighlightedEdgeIds(connectedEdgeIds);
-
-        setNodes((ns) =>
-          ns.map((n) => ({
-            ...n,
-            data: {
-              ...n.data,
-              dimmed: !connectedNodeIds.has(n.id),
-              selected: n.id === nodeId,
-            },
-          })),
-        );
-
-        return currentEdges.map((e) => ({
-          ...e,
-          data: {
-            ...e.data,
-            dimmed: !connectedEdgeIds.has(e.id),
-            highlighted: connectedEdgeIds.has(e.id),
-          },
-        }));
+      currentEdges.forEach((e) => {
+        if (e.source === nodeId || e.target === nodeId) {
+          connectedEdgeIds.add(e.id);
+          connectedNodeIds.add(e.source);
+          connectedNodeIds.add(e.target);
+        }
       });
-    },
-    [],
-  );
+
+      setNodes((ns) =>
+        ns.map((n) => ({
+          ...n,
+          selected: n.id === nodeId,
+          data: {
+            ...n.data,
+            dimmed: n.type !== "cluster" && !connectedNodeIds.has(n.id),
+            selected: n.id === nodeId,
+          },
+        })),
+      );
+
+      return currentEdges.map((e) => ({
+        ...e,
+        data: {
+          ...e.data,
+          dimmed: !connectedEdgeIds.has(e.id),
+          highlighted: connectedEdgeIds.has(e.id),
+        },
+      }));
+    });
+  }, []);
 
   // ── React Flow event handlers ─────────────────────────────
 
   const onNodesChange = useCallback(
-    (changes: NodeChange[]) =>
-      setNodes((ns) => applyNodeChanges(changes, ns)),
+    (changes: NodeChange[]) => setNodes((ns) => applyNodeChanges(changes, ns)),
     [],
   );
 
   const onEdgesChange = useCallback(
-    (changes: EdgeChange[]) =>
-      setEdges((es) => applyEdgeChanges(changes, es)),
+    (changes: EdgeChange[]) => setEdges((es) => applyEdgeChanges(changes, es)),
     [],
   );
 
@@ -305,19 +737,13 @@ function ArchitectureGraphInner({ repoId, className }: ArchitectureGraphProps) {
     [handleNodeSelect],
   );
 
-  // ── Navigate to a node from search or panel ───────────────
-
   const navigateToNode = useCallback(
     (nodeId: string) => {
       handleNodeSelect(nodeId);
       setNodes((ns) => {
         const target = ns.find((n) => n.id === nodeId);
         if (target) {
-          fitView({
-            nodes: [target],
-            padding: 0.5,
-            duration: 500,
-          });
+          fitView({ nodes: [target], padding: 0.6, duration: 550 });
         }
         return ns;
       });
@@ -325,38 +751,100 @@ function ArchitectureGraphInner({ repoId, className }: ArchitectureGraphProps) {
     [handleNodeSelect, fitView],
   );
 
-  // ── Stats bar ─────────────────────────────────────────────
+  // ── At-a-glance summary in plain language ─────────────────
 
-  const statsText = graphData
-    ? `${graphData.nodes.length} nodes · ${graphData.edges.length} edges · ${graphData.total_files} files · ${graphData.total_symbols} symbols`
-    : "";
+  const counts = useMemo(() => {
+    const cards = nodes.filter((n) => n.type === "custom").length;
+    const areas = nodes.filter((n) => n.type === "cluster").length;
+    return { cards, areas, edges: edges.length };
+  }, [nodes, edges]);
 
+  const summary = useMemo(() => {
+    if (!graphData) return "";
+
+    if (level === "module") {
+      const modules = visibleModuleNodes(graphData, showDeadCode, Boolean(commitSha));
+      const moduleIds = new Set(modules.map((n) => n.id));
+      const links = graphData.edges.filter(
+        (edge) => moduleIds.has(edge.source) && moduleIds.has(edge.target),
+      ).length;
+      if (graphData.total_symbols === 0) {
+        return `${modules.length} areas · ${graphData.total_files} files · the code could not be read, so this map shows folders`;
+      }
+      const busiest = [...modules].sort(
+        (a, b) =>
+          (b.file_count ?? b.symbol_count ?? 0) - (a.file_count ?? a.symbol_count ?? 0),
+      )[0];
+      return `${modules.length} areas · ${links} links between areas${
+        busiest ? ` · ${busiest.label} is the busiest area` : ""
+      }`;
+    }
+
+    if (level === "file") {
+      return `Showing ${counts.cards} files across ${counts.areas} areas · ${graphData.total_files} files in total · ${counts.edges} links`;
+    }
+
+    const total = graphData.total_symbols || graphData.nodes.length;
+    return `Showing ${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${counts.edges} direct links`;
+  }, [graphData, level, shownSymbols, counts, showDeadCode, commitSha]);
+
+  const deadCount = graphData?.nodes.filter((n) => n.is_possibly_dead).length ?? 0;
+  const sensitiveCount =
+    graphData?.nodes.filter((n) => n.is_security_sensitive).length ?? 0;
   const limitations = graphData?.coverage?.limitations ?? [];
+  const impactData = graphData && isCommitImpactGraph(graphData) ? graphData : null;
+  const sourceSha = impactData?.impact_snapshot_sha ?? graphData?.snapshot?.commit_sha;
+  const truncated = Boolean(graphData?.nodes_truncated || graphData?.relationships_truncated || graphData?.symbols_truncated);
+  const isEmpty = !loading && !layingOut && !error && nodes.length === 0;
+  const emptyCopy = EMPTY_COPY[level];
+  const emptyTitle = !branch
+    ? "No accessible branch is available to map."
+    : graphData && graphData.nodes.length === 0
+      ? emptyCopy.title
+      : deadCount > 0
+        ? "Only unlinked parts are hidden in this view."
+        : emptyCopy.title;
+  const emptyHint = !branch
+    ? "Sync the repository or restore branch access, then refresh."
+    : graphData?.snapshot
+      ? deadCount > 0
+        ? "Use “Show unlinked” to display parts with no detected relationships."
+        : emptyCopy.hint
+      : limitations[0] || "Sync or finish branch analysis to create an analyzed snapshot, then refresh.";
 
   // ── Render ────────────────────────────────────────────────
 
   return (
     <div
-      className={cn("relative flex flex-col rounded-lg overflow-hidden border", className)}
-      style={{ backgroundColor: "#07090c", borderColor: "#1a1f28" }}
+      className={cn("prism-graph relative flex flex-col overflow-hidden rounded-2xl border", className)}
+      style={{
+        backgroundColor: "#06090d",
+        borderColor: "#16202a",
+        boxShadow: "0 24px 70px rgba(0,0,0,0.45)",
+      }}
     >
       {/* Top toolbar */}
       <div
-        className="flex items-center gap-3 px-4 py-2.5 border-b shrink-0 flex-wrap gap-y-2"
-        style={{ borderColor: "#1a1f28", backgroundColor: "#090c10" }}
+        className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2.5"
+        style={{
+          borderColor: "#141c25",
+          background: "linear-gradient(180deg, #0b1118 0%, #080c11 100%)",
+        }}
       >
-        {/* Level switcher */}
-        <div className="flex items-center gap-1 rounded-md border p-0.5" style={{ borderColor: "#1a1f28" }}>
+        <div
+          className="flex items-center gap-1 rounded-lg border p-0.5"
+          style={{ borderColor: "#1b2632", backgroundColor: "#070b10" }}
+        >
           {LEVELS.map((l) => (
             <button
               key={l.id}
               onClick={() => setLevel(l.id)}
-              title={l.description}
-              disabled={loading}
+              title={commitSha && l.id !== "file" ? "Commit impact is shown at file level" : l.description}
+              disabled={loading || Boolean(commitSha && l.id !== "file")}
               className={cn(
-                "flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-all",
+                "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all",
                 level === l.id
-                  ? "bg-teal-500/15 text-teal-400"
+                  ? "bg-teal-400/15 text-teal-300 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.25)]"
                   : "text-slate-500 hover:text-slate-300",
               )}
             >
@@ -366,123 +854,169 @@ function ArchitectureGraphInner({ repoId, className }: ArchitectureGraphProps) {
           ))}
         </div>
 
-        {/* Search */}
-        <GraphSearch repoId={repoId} onSelect={navigateToNode} />
+        <GraphSearch repoId={repoId} onSelect={navigateToNode} branch={branch} commitSha={sourceSha} disabled={loading || !sourceSha} />
 
-        {/* Spacer */}
+        {(branch || commitSha) && (
+          <span className="max-w-44 truncate rounded-full border border-sky-400/20 bg-sky-400/[0.06] px-2.5 py-1 text-[10px] text-sky-200" title={commitSha ? `Commit ${commitSha}` : `Branch ${branch}`}>
+            {commitSha ? "commit impact" : branch}
+          </span>
+        )}
+
         <div className="flex-1" />
 
-        {/* Dead code toggle + security badge */}
-        <div className="flex items-center gap-2">
-          {graphData && (() => {
-            const deadCount = graphData.nodes.filter((n) => n.is_possibly_dead).length;
-            if (deadCount > 0) {
-              return (
-                <button
-                  onClick={() => setShowDeadCode((v) => !v)}
-                  className={cn(
-                    "flex items-center gap-1 text-[11px] rounded px-2 py-0.5 border transition-all",
-                    showDeadCode
-                      ? "text-slate-400 bg-slate-500/10 border-slate-500/30"
-                      : "text-slate-600 bg-transparent border-slate-700/50",
-                  )}
-                  title={showDeadCode ? "Click to hide possibly dead code" : "Click to show possibly dead code"}
-                >
-                  <span className="w-2 h-2 rounded border border-dashed border-slate-500" />
-                  {deadCount} dead {showDeadCode ? "visible" : "hidden"}
-                </button>
-              );
-            }
-            return null;
-          })()}
+        {truncated && (
+          <button
+            onClick={() => setLimit((current) => Math.min(current + 300, 1500))}
+            disabled={loading || limit >= 1500}
+            className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-400 transition-colors hover:border-prism-mint/30 hover:text-prism-mint disabled:opacity-40"
+          >
+            {limit >= 1500 ? "Limit reached" : "Show more"}
+          </button>
+        )}
 
-          {graphData && graphData.nodes.filter((n) => n.is_security_sensitive).length > 0 && (
-            <span className="flex items-center gap-1 text-[11px] text-red-400 bg-red-500/10 border border-red-500/20 rounded px-2 py-0.5">
-              <ShieldAlert className="h-3 w-3" />
-              {graphData.nodes.filter((n) => n.is_security_sensitive).length} security-sensitive
-            </span>
-          )}
-        </div>
+        {deadCount > 0 && (
+          <button
+            onClick={() => setShowDeadCode((v) => !v)}
+            className={cn(
+              "flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] transition-all",
+              showDeadCode
+                ? "border-slate-600/40 bg-slate-500/10 text-slate-400"
+                : "border-slate-700/40 text-slate-600",
+            )}
+            title={showDeadCode ? "Hide parts with no detected links" : "Show parts with no detected links"}
+          >
+            <span className="h-2 w-2 rounded-full border border-dashed border-slate-500" />
+            {showDeadCode ? "Hide" : "Show"} {deadCount} unlinked
+          </button>
+        )}
 
-        {/* Refresh */}
+        {sensitiveCount > 0 && (
+          <span className="flex items-center gap-1 rounded-full border border-red-500/20 bg-red-500/10 px-2.5 py-1 text-[10px] text-red-300">
+            <ShieldAlert className="h-3 w-3" />
+            {sensitiveCount} sensitive
+          </span>
+        )}
+
         <button
           onClick={() => fetchGraph(level)}
           disabled={loading}
-          className="text-slate-500 hover:text-slate-300 transition-colors"
+          className="text-slate-500 transition-colors hover:text-slate-300"
           title="Refresh graph"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
         </button>
 
-        {/* Fit view */}
         <button
-          onClick={() => fitView({ padding: 0.15, duration: 500 })}
-          className="text-slate-500 hover:text-slate-300 transition-colors"
+          onClick={() => fitView({ padding: level === "module" ? 0.18 : 0.08, duration: 500 })}
+          className="text-slate-500 transition-colors hover:text-slate-300"
           title="Fit graph to view"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Stats bar */}
-      {statsText && (
+      {impactData && !isEmpty && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-amber-400/15 bg-amber-400/[0.035] px-4 py-2 text-[11px] text-amber-100/80">
+          <span className="flex items-center gap-1.5 font-medium text-amber-200">
+            <GitCommitHorizontal className="h-3 w-3" />
+            {impactData.changed_components.length} changed file{impactData.changed_components.length === 1 ? "" : "s"}
+          </span>
+          <span>{impactData.affected_symbols.length} affected part{impactData.affected_symbols.length === 1 ? "" : "s"}</span>
+          <span className="font-mono text-[10px] text-slate-500">before {shortSha(impactData.commit_snapshot_sha)} → impact {shortSha(impactData.impact_snapshot_sha)}</span>
+          <span className="ml-auto text-slate-500">Amber cards changed in this commit; faint links show possible downstream impact.</span>
+        </div>
+      )}
+
+      {/* Plain-language summary */}
+      {graphData && !isEmpty && !layingOut && !error && (
         <div
-          className="flex items-center gap-3 px-4 py-1.5 border-b text-[11px] text-slate-600"
-          style={{ borderColor: "#111418" }}
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-1.5 text-[11px] text-slate-500"
+          style={{ borderColor: "#111a22", backgroundColor: "#070b10" }}
         >
-          <span>{statsText}</span>
+          <span className="flex items-center gap-1.5 text-teal-300/90">
+            <Sparkles className="h-3 w-3" />
+            {summary}
+          </span>
+          <span className="flex items-center gap-1 text-slate-600">
+            <MousePointerClick className="h-3 w-3" />
+            Click a card to see what it does
+          </span>
           {limitations.length > 0 && (
-            <span className="flex items-center gap-1 text-amber-600">
+            <span className="ml-auto flex items-center gap-1 text-amber-600/90">
               <AlertTriangle className="h-3 w-3" />
-              {limitations.length} limitation(s) — hover for details
+              {limitations.length} limitation(s)
             </span>
           )}
         </div>
       )}
 
+      {graphData && !isEmpty && limitations.length > 0 && (
+        <div className="shrink-0 border-b border-amber-400/15 bg-amber-400/[0.035] px-4 py-2 text-[10px] leading-relaxed text-amber-100/75">
+          <p className="mb-1 flex items-center gap-1.5 font-medium text-amber-200"><AlertTriangle className="h-3 w-3" />Analysis limits</p>
+          <ul className="space-y-0.5">
+            {limitations.map((limitation) => <li key={limitation}>• {limitation}</li>)}
+          </ul>
+        </div>
+      )}
+
       {/* Main canvas area */}
-      <div className="relative flex-1 min-h-0">
-        {/* Loading overlay */}
-        {loading && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60">
+      <div ref={canvasRef} className="relative min-h-0 flex-1">
+        {(loading || layingOut) && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-[2px]">
             <div className="flex flex-col items-center gap-3">
-              <Loader2 className="h-6 w-6 animate-spin text-teal-500" />
-              <span className="text-xs text-slate-400">Building architecture graph…</span>
+              <Loader2 className="h-6 w-6 animate-spin text-teal-400" />
+              <span className="text-xs text-slate-400">Drawing the architecture map…</span>
             </div>
           </div>
         )}
 
-        {/* Error state */}
         {error && !loading && (
           <div className="absolute inset-0 z-30 flex items-center justify-center">
-            <div className="flex flex-col items-center gap-3 max-w-sm text-center p-6">
+            <div className="flex max-w-sm flex-col items-center gap-3 p-6 text-center">
               <AlertTriangle className="h-6 w-6 text-amber-400" />
               <p className="text-sm text-slate-300">{error}</p>
-              <button
-                onClick={() => fetchGraph(level)}
-                className="text-xs text-teal-400 hover:text-teal-300"
-              >
-                Retry
+              <p className="text-xs leading-relaxed text-slate-500">Check branch access or finish branch analysis, then try again.</p>
+              <button onClick={() => fetchGraph(level)} className="text-xs text-teal-400 hover:text-teal-300">
+                Try again
               </button>
             </div>
           </div>
         )}
 
-        {/* Empty state */}
-        {!loading && !error && nodes.length === 0 && (
+        {isEmpty && (
           <div className="absolute inset-0 z-10 flex items-center justify-center">
-            <div className="flex flex-col items-center gap-3 text-center p-6">
+            <div className="flex flex-col items-center gap-3 p-6 text-center">
               <Info className="h-6 w-6 text-slate-600" />
-              <p className="text-sm text-slate-400">No graph data available at this level.</p>
-              <p className="text-xs text-slate-600">
-                Try a different level or wait for indexing to complete.
-              </p>
+              <p className="text-sm text-slate-400">{emptyTitle}</p>
+              <p className="max-w-md text-xs leading-relaxed text-slate-600">{emptyHint}</p>
+              {limitations.length > 0 && (
+                <ul className="max-w-md space-y-1 text-left text-[10px] leading-relaxed text-amber-300/80">
+                  {limitations.map((limitation) => <li key={limitation}>• {limitation}</li>)}
+                </ul>
+              )}
+              {deadCount > 0 && !showDeadCode && (
+                <button
+                  onClick={() => setShowDeadCode(true)}
+                  className="mt-1 rounded-md border border-teal-400/30 bg-teal-400/10 px-3 py-1.5 text-xs text-teal-300 transition-colors hover:bg-teal-400/15"
+                >
+                  Show {deadCount} unlinked part{deadCount === 1 ? "" : "s"}
+                </button>
+              )}
+              {level !== "module" && graphData?.nodes.length ? (
+                <button
+                  onClick={() => setLevel("module")}
+                  className="mt-1 flex items-center gap-1.5 rounded-md border border-teal-400/30 bg-teal-400/10 px-3 py-1.5 text-xs text-teal-300 transition-colors hover:bg-teal-400/15"
+                >
+                  Open Map view
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              ) : null}
             </div>
           </div>
         )}
 
-        {/* React Flow canvas */}
         <ReactFlow
+          key={`${level}-${showDeadCode ? "all" : "linked"}-${branch || "default"}-${commitSha || "head"}`}
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
@@ -491,71 +1025,68 @@ function ArchitectureGraphInner({ repoId, className }: ArchitectureGraphProps) {
           onEdgesChange={onEdgesChange}
           onSelectionChange={onSelectionChange}
           onPaneClick={() => handleNodeSelect(null)}
-          fitView={false}
-          minZoom={0.08}
+          nodesConnectable={false}
+          fitView
+          fitViewOptions={fitOptions}
+          minZoom={0.06}
           maxZoom={2.5}
           defaultEdgeOptions={{ type: "custom", animated: false }}
           proOptions={{ hideAttribution: true }}
-          style={{ background: "transparent" }}
+          style={{
+            background:
+              "radial-gradient(900px 520px at 50% -10%, rgba(45,212,191,0.075), transparent 65%), radial-gradient(700px 420px at 100% 100%, rgba(96,165,250,0.05), transparent 70%), #06090d",
+          }}
         >
-          {/* Dark dot grid background */}
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={24}
-            size={1}
-            color="#1a1f28"
-          />
+          <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#141d27" />
 
-          {/* Controls */}
           <Controls
             showInteractive={false}
             style={{
-              backgroundColor: "#0c0f14",
-              borderColor: "#1a1f28",
-              boxShadow: "none",
+              backgroundColor: "#0a1017",
+              borderColor: "#1a2430",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
             }}
           />
 
-          {/* Mini-map */}
           <MiniMap
+            pannable
+            zoomable
             nodeColor={(n) => {
-              const type = (n.data as GraphNodeData)?.type ?? "file";
-              return NODE_TYPE_META[type]?.color ?? "#5eead4";
+              if (n.type === "cluster") return "transparent";
+              if (n.type === "hub") return "#2dd4bf";
+              const data = n.data as GraphNodeData;
+              return data?.accent ?? NODE_TYPE_META[data?.type]?.color ?? "#5eead4";
             }}
-            maskColor="rgba(7,9,12,0.85)"
+            nodeStrokeWidth={0}
+            maskColor="rgba(4,7,10,0.82)"
             style={{
-              backgroundColor: "#09090d",
-              borderColor: "#1a1f28",
-              border: "1px solid",
-              borderRadius: 6,
+              width: 148,
+              height: 96,
+              backgroundColor: "#080c11",
+              border: "1px solid #16202a",
+              borderRadius: 8,
+              opacity: 0.9,
             }}
           />
         </ReactFlow>
 
-        {/* Floating bottom-left: legend + coverage */}
-        <div className="absolute bottom-10 left-3 z-10 flex flex-col gap-2 w-52">
-          <GraphLegend />
-          {/* Coverage limitations */}
-          {limitations.length > 0 && (
-            <div
-              className="rounded-md border p-2.5 text-[10px] text-slate-500 space-y-1"
-              style={{ backgroundColor: "#09090d", borderColor: "#1a1f28" }}
-            >
-              <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">
-                Limitations
-              </p>
-              {limitations.map((l, i) => (
-                <p key={i} className="leading-snug">{l}</p>
-              ))}
-            </div>
-          )}
+        <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-2">
+          <div className="pointer-events-auto">
+            <GraphLegend />
+          </div>
         </div>
 
-        {/* Node details panel — slides in from right */}
+        <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[10px] text-slate-600">
+          Scroll to zoom · drag empty space to pan
+        </div>
+
         {selectedNodeId && (
           <NodeDetailsPanel
             repoId={repoId}
             nodeId={selectedNodeId}
+            branch={branch}
+            commitSha={sourceSha}
+            requestedCommitSha={commitSha}
             onClose={() => handleNodeSelect(null)}
             onNavigate={navigateToNode}
           />
