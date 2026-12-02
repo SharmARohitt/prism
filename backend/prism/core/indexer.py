@@ -53,8 +53,8 @@ except ImportError:
     logger.warning("tree_sitter_not_available", message="Tree-sitter package not found")
 
 
-def _get_parser_for_language(lang_name: str) -> Any | None:
-    """Get a tree-sitter parser for the given language."""
+def _get_parser_for_language(lang_name: str, file_path: str | None = None) -> Any | None:
+    """Get a tree-sitter parser, selecting the TSX grammar for ``.tsx`` files."""
     if not _TS_AVAILABLE:
         return None
     lang_map = {
@@ -75,16 +75,20 @@ def _get_parser_for_language(lang_name: str) -> Any | None:
     if not ts_name:
         return None
 
-    # For typescript, the package has tsx and tsx variants
     if lang_name == "typescript":
         try:
-            from tree_sitter_typescript import language_typescript
             from tree_sitter import Language, Parser
-            lang = Language(language_typescript())
+            if file_path and file_path.lower().endswith(".tsx"):
+                from tree_sitter_typescript import language_tsx
+                lang = Language(language_tsx())
+            else:
+                from tree_sitter_typescript import language_typescript
+                lang = Language(language_typescript())
             parser = Parser()
             parser.language = lang
             return parser
-        except Exception:
+        except Exception as e:
+            logger.debug("parser_setup_failed", language=lang_name, file=file_path, error=str(e))
             return None
 
     module = _LANGUAGE_MODULES.get(ts_name)
@@ -180,6 +184,7 @@ class IndexedRelationship:
     relation_type: RelationType
     certainty: RelationCertainty
     line_number: int
+    evidence: str | None = None
 
 
 @dataclass
@@ -192,6 +197,7 @@ class IndexedFile:
     is_test: bool
     symbols: list[IndexedSymbol] = field(default_factory=list)
     relationships: list[IndexedRelationship] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -258,8 +264,9 @@ def _extract_calls(node: Any, source_bytes: bytes, file_path: str) -> list[Index
                     source_file_path=file_path,
                     target_file_path=None,
                     relation_type=RelationType.CALLS,
-                    certainty=RelationCertainty.STATICALLY_VERIFIED,
+                    certainty=RelationCertainty.INFERRED,
                     line_number=n.start_point[0] + 1 if hasattr(n, "start_point") else None,
+                    evidence=f"Call syntax at {file_path}:{n.start_point[0] + 1 if hasattr(n, 'start_point') else '?'}",
                 ))
         if hasattr(n, "children"):
             for child in n.children:
@@ -322,8 +329,9 @@ def _extract_imports(node: Any, source_bytes: bytes, file_path: str) -> list[Ind
                 source_file_path=file_path,
                 target_file_path=None,
                 relation_type=RelationType.IMPORTS,
-                certainty=RelationCertainty.STATICALLY_VERIFIED,
-                line_number=i + 1,
+                certainty=RelationCertainty.INFERRED,
+                line_number=node.start_point[0] + i + 1 if hasattr(node, "start_point") else i + 1,
+                evidence=f"Import syntax at {file_path}:{node.start_point[0] + i + 1 if hasattr(node, 'start_point') else i + 1}",
             ))
 
     return relationships
@@ -352,7 +360,10 @@ class CodeIndexer:
         content: str,
         mirror: GitMirror,
     ) -> IndexedFile:
-        """Index a single file, extracting symbols and relationships."""
+        """Index a single file without blocking the event loop on AST traversal."""
+        return await asyncio.to_thread(self._index_file, file_path, content)
+
+    def _index_file(self, file_path: str, content: str) -> IndexedFile:
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         lines = content.split("\n")
         line_count = len(lines)
@@ -371,7 +382,7 @@ class CodeIndexer:
         if lang is None:
             return indexed
 
-        parser = _get_parser_for_language(lang)
+        parser = _get_parser_for_language(lang, file_path=file_path)
         if parser is None:
             indexed.is_supported = False
             return indexed
@@ -380,12 +391,17 @@ class CodeIndexer:
             source_bytes = content.encode("utf-8")
             tree = parser.parse(source_bytes)
             root = tree.root_node
+            if getattr(root, "has_error", False):
+                raise ValueError("Tree-sitter reported syntax errors in the source")
 
-            # Walk the tree
+            # Only publish symbols and relationships from a valid syntax tree.
             self._walk_tree(root, source_bytes, file_path, indexed)
 
         except Exception as e:
             indexed.is_supported = False
+            indexed.symbols.clear()
+            indexed.relationships.clear()
+            indexed.errors.append(f"{type(e).__name__}: {e}")
             logger.warning("parse_error", file=file_path, error=str(e))
 
         return indexed
@@ -509,7 +525,11 @@ class CodeIndexer:
             indexed_file = await self.index_file(file_path, content, mirror)
             result.files.append(indexed_file)
 
-            if not indexed_file.is_supported:
+            if indexed_file.errors:
+                # A parse failure is a failed analysis, not merely an unsupported
+                # language. Snapshot persistence uses errors to mark PARTIAL.
+                result.errors.extend(f"{file_path}: {error}" for error in indexed_file.errors)
+            elif not indexed_file.is_supported:
                 result.unsupported.append(file_path)
 
             result.total_symbols += len(indexed_file.symbols)
@@ -522,6 +542,7 @@ class CodeIndexer:
             symbols=result.total_symbols,
             relationships=result.total_relationships,
             unsupported=len(result.unsupported),
+            errors=len(result.errors),
         )
         return result
 

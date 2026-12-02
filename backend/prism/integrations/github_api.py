@@ -217,6 +217,7 @@ class GitHubAPIClient:
         repo_full_name: str,
         pr_number: int,
         body: str = "Approved via PRISM security review.",
+        commit_id: str | None = None,
     ) -> ApproveResult:
         """Submit an approving review on a PR.
 
@@ -229,11 +230,14 @@ class GitHubAPIClient:
                 message="GITHUB_TOKEN is not configured. Add it to your .env file to enable PR approvals.",
             )
         try:
+            payload: dict[str, str] = {"body": body, "event": "APPROVE"}
+            if commit_id:
+                payload["commit_id"] = commit_id
             async with httpx.AsyncClient(timeout=20.0) as client:
                 resp = await client.post(
                     f"{GITHUB_API}/repos/{repo_full_name}/pulls/{pr_number}/reviews",
                     headers=self._headers(),
-                    json={"body": body, "event": "APPROVE"},
+                    json=payload,
                 )
                 if resp.status_code in (200, 201):
                     data = resp.json()
@@ -257,6 +261,7 @@ class GitHubAPIClient:
         commit_title: str | None = None,
         commit_message: str | None = None,
         merge_method: str = "squash",  # merge | squash | rebase
+        expected_head_sha: str | None = None,
     ) -> MergeResult:
         """Merge a PR via the GitHub API.
 
@@ -275,6 +280,8 @@ class GitHubAPIClient:
                 payload["commit_title"] = commit_title
             if commit_message:
                 payload["commit_message"] = commit_message
+            if expected_head_sha:
+                payload["sha"] = expected_head_sha
 
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.put(
