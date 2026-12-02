@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     llm_provider: str = "ollama"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5-coder:7b"
+    ollama_context_tokens: int = Field(default=4096, ge=1024, le=131072)
+    ollama_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
+    ollama_request_timeout_seconds: float = Field(default=300.0, ge=30.0, le=1800.0)
+    ollama_structured_outputs: bool = True
 
     # ── Server ──
     backend_host: str = "127.0.0.1"
@@ -37,6 +41,7 @@ class Settings(BaseSettings):
 
     # ── Security ──
     webhook_secret: str = "change-me-to-a-random-secret"
+    allow_insecure_webhooks: bool = False
 
     # ── Integrations ──
     github_app_id: str = ""
@@ -53,7 +58,10 @@ class Settings(BaseSettings):
 
     # ── Worker ──
     worker_concurrency: int = 2
+    interactive_worker_concurrency: int = Field(default=1, ge=1)
     job_timeout_seconds: int = 600
+    mirror_size_measurement_interval_seconds: int = Field(default=21600, ge=0)
+    initial_ingestion_branch_limit: int = Field(default=8, ge=1)
 
     # ── Auto-sync / polling ──
     # How often (seconds) PRISM polls each connected repository for new commits.
@@ -62,6 +70,8 @@ class Settings(BaseSettings):
     sync_interval_seconds: int = 300
     # Maximum repositories to check per sync pass (avoids thundering-herd on many repos)
     sync_batch_size: int = 10
+    # Maximum changed branches queued for one repository per sync pass.
+    sync_branch_batch_size: int = Field(default=20, ge=1)
 
     # ── Rate limiting ──
     rate_limit_per_minute: int = 60
