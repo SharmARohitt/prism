@@ -14,12 +14,13 @@ import {
   Brain,
   Link2,
   ArrowLeft,
+  Calendar,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { api, type ReviewReport } from "@/lib/api";
+import { APIError, api, type ReviewReport } from "@/lib/api";
 import {
   reviewStateColor,
   reviewStateLabel,
@@ -30,53 +31,64 @@ import {
 } from "@/lib/utils";
 import { ExecutiveView } from "@/components/ExecutiveView";
 import { TechnicalEvidenceView } from "@/components/TechnicalEvidenceView";
+import { PageHeader } from "@/components/PageHeader";
 
 export default function PrReviewPage() {
   const params = useParams();
   const repoId = params.id as string;
   const prId = params.prId as string;
-  const [report, setReport] = useState<ReviewReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [polling, setPolling] = useState(true);
+  const reviewKey = JSON.stringify([repoId, prId]);
+  const [reportState, setReportState] = useState<{ key: string; report: ReviewReport } | null>(null);
+  const [loadingState, setLoadingState] = useState({ key: reviewKey, loading: true });
+  const [errorState, setErrorState] = useState<{ key: string; error: string | null }>({ key: reviewKey, error: null });
+  const [pollingState, setPollingState] = useState({ key: reviewKey, polling: true });
+  const report = reportState?.key === reviewKey ? reportState.report : null;
+  const loading = loadingState.key === reviewKey ? loadingState.loading : true;
+  const error = errorState.key === reviewKey ? errorState.error : null;
+  const polling = pollingState.key === reviewKey ? pollingState.polling : true;
 
   useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    let keepPolling = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const fetchReport = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
-        const r = await api.getReviewReport(repoId, prId);
-        setReport(r);
-        if (r.review_state !== "analysis_incomplete") {
-          setPolling(false);
-        }
+        const next = await api.getReviewReport(repoId, prId);
+        if (cancelled) return;
+        keepPolling = next.review_state === "analysis_incomplete";
+        setReportState({ key: reviewKey, report: next });
+        setErrorState({ key: reviewKey, error: null });
+        setPollingState({ key: reviewKey, polling: keepPolling });
       } catch (e) {
-        if (e instanceof Error && e.message.includes("404")) {
-          // Report not ready yet — keep polling
+        if (cancelled) return;
+        if (e instanceof APIError && e.status === 404) {
+          // The structured 404 means the report is not ready yet.
+          keepPolling = true;
+          setErrorState({ key: reviewKey, error: null });
+          setPollingState({ key: reviewKey, polling: true });
         } else {
-          setError(e instanceof Error ? e.message : "Failed to load review");
-          setPolling(false);
+          keepPolling = false;
+          setErrorState({ key: reviewKey, error: e instanceof Error ? e.message : "Failed to load review" });
+          setPollingState({ key: reviewKey, polling: false });
         }
       } finally {
-        setLoading(false);
+        if (cancelled) return;
+        setLoadingState({ key: reviewKey, loading: false });
+        inFlight = false;
+        if (keepPolling) timer = setTimeout(() => void fetchReport(), 3000);
       }
     };
-    fetchReport();
-  }, [repoId, prId]);
 
-  useEffect(() => {
-    if (!polling) return;
-    const interval = setInterval(async () => {
-      try {
-        const r = await api.getReviewReport(repoId, prId);
-        setReport(r);
-        if (r.review_state !== "analysis_incomplete") {
-          setPolling(false);
-        }
-      } catch {
-        // Keep polling
-      }
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [polling, repoId, prId]);
+    void fetchReport();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [repoId, prId, reviewKey]);
 
   if (loading) {
     return (
@@ -116,55 +128,81 @@ export default function PrReviewPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 space-y-6">
       {/* Header */}
-      <div>
-        <div className="flex items-center gap-2 mb-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => history.back()}
-            className="text-prism-text-muted"
-          >
-            <ArrowLeft className="mr-1 h-4 w-4" />
+      <PageHeader
+        eyebrow="Pull request review"
+        title="Is this change safe to ship?"
+        description="A plain-English read of what the change does, which parts it touches, and whether anything blocks approval."
+        meta={
+          <>
+            <span className="prism-chip">
+              <GitCommit className="h-3 w-3 text-prism-mint" />
+              {shortSha(report.base_sha)} → {shortSha(report.commit_sha)}
+            </span>
+            <span className="prism-chip">
+              <Calendar className="h-3 w-3" />
+              {formatDate(report.created_at)}
+            </span>
+            {report.llm_model && (
+              <Badge variant="secondary">
+                <Brain className="h-3 w-3" />
+                {report.llm_model}
+              </Badge>
+            )}
+            <Badge
+              style={{
+                backgroundColor: `${stateColor}1a`,
+                borderColor: `${stateColor}55`,
+                color: stateColor,
+              }}
+            >
+              {reviewStateLabel(report.review_state)}
+            </Badge>
+          </>
+        }
+        actions={
+          <Button variant="outline" size="sm" onClick={() => history.back()}>
+            <ArrowLeft className="mr-1.5 h-4 w-4" />
             Back
           </Button>
-        </div>
-        <h1 className="text-xl font-semibold">Pull Request Review</h1>
-        <div className="flex items-center gap-4 mt-2 text-sm text-prism-text-muted">
-          <span className="flex items-center gap-1">
-            <GitCommit className="h-3.5 w-3.5" />
-            <span className="font-mono text-xs">{shortSha(report.base_sha)} → {shortSha(report.commit_sha)}</span>
-          </span>
-          <span>{formatDate(report.created_at)}</span>
-          {report.llm_model && (
-            <Badge variant="secondary" className="text-xs">
-              <Brain className="mr-1 h-3 w-3" />
-              {report.llm_model}
-            </Badge>
-          )}
-        </div>
-      </div>
+        }
+      />
 
       {/* Review state banner */}
       <div
-        className="rounded-md border p-4 flex items-start gap-3"
+        className="relative overflow-hidden rounded-xl border p-4 sm:p-5"
         style={{
           borderColor: `${stateColor}40`,
-          backgroundColor: `${stateColor}10`,
+          background: `radial-gradient(120% 160% at 0% 0%, ${stateColor}1f, transparent 58%), linear-gradient(180deg, rgba(17,24,30,0.9), rgba(8,12,16,0.94))`,
+          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.045), 0 24px 50px -40px ${stateColor}80`,
         }}
       >
-        <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" style={{ color: stateColor }} />
-        <div className="flex-1">
-          <div className="flex items-center gap-2 mb-1">
-            <h2 className="text-sm font-semibold" style={{ color: stateColor }}>
-              {reviewStateLabel(report.review_state)}
-            </h2>
-            {report.is_stale && (
-              <Badge variant="warning" className="text-xs">STALE ANALYSIS</Badge>
-            )}
+        <div className="flex items-start gap-3.5">
+          <span
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full border"
+            style={{
+              borderColor: `${stateColor}55`,
+              backgroundColor: `${stateColor}18`,
+              color: stateColor,
+              boxShadow: `0 0 26px -10px ${stateColor}`,
+            }}
+          >
+            <ShieldCheck className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              <h2 className="text-[15px] font-semibold" style={{ color: stateColor }}>
+                {reviewStateLabel(report.review_state)}
+              </h2>
+              {report.is_stale && (
+                <Badge variant="warning" className="text-[10px]">
+                  STALE ANALYSIS
+                </Badge>
+              )}
+            </div>
+            <p className="text-[13px] leading-relaxed text-slate-300">
+              {report.recommended_action}
+            </p>
           </div>
-          <p className="text-sm text-prism-text-muted">
-            {report.recommended_action}
-          </p>
         </div>
       </div>
 
@@ -198,7 +236,7 @@ export default function PrReviewPage() {
               {report.affected_components.map((comp, i) => (
                 <div
                   key={i}
-                  className="flex items-center justify-between rounded-md border border-border bg-card/50 px-3 py-2"
+                  className="prism-row flex items-center justify-between gap-3 px-3 py-2.5"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <Badge
@@ -232,7 +270,7 @@ export default function PrReviewPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {report.findings.map((finding, i) => (
-              <div key={finding.id || i} className="rounded-md border border-border bg-card/50 p-3">
+              <div key={finding.id || i} className="prism-row p-3.5">
                 <div className="flex items-start justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2">
                     <div
@@ -304,7 +342,7 @@ export default function PrReviewPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {report.potential_security_impacts.map((impact, i) => (
-              <div key={i} className="rounded-md border border-border bg-card/50 p-3">
+              <div key={i} className="prism-row p-3.5">
                 <div className="flex items-center gap-2 mb-2">
                   <Badge
                     variant="secondary"
@@ -342,7 +380,7 @@ export default function PrReviewPage() {
             {report.required_checks.map((check, i) => (
               <div
                 key={i}
-                className="flex items-center justify-between rounded-md border border-border bg-card/50 px-3 py-2"
+                className="prism-row flex items-center justify-between gap-3 px-3 py-2.5"
               >
                 <div className="flex items-center gap-2">
                   {check.status === "passed" ? (

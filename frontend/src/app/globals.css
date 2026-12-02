@@ -6,25 +6,43 @@
   :root {
     /* Dark theme — near-black with mint accents */
     --background: 200 20% 4%;
-    --foreground: 210 20% 90%;
-    --card: 200 16% 7%;
-    --card-foreground: 210 20% 90%;
+    --foreground: 200 22% 92%;
+    --card: 200 16% 6%;
+    --card-foreground: 200 22% 92%;
     --popover: 200 16% 7%;
-    --popover-foreground: 210 20% 90%;
+    --popover-foreground: 200 22% 92%;
     --primary: 168 60% 60%;
-    --primary-foreground: 200 20% 4%;
+    --primary-foreground: 200 28% 5%;
     --secondary: 200 16% 10%;
-    --secondary-foreground: 210 20% 90%;
+    --secondary-foreground: 200 22% 92%;
     --muted: 200 16% 10%;
-    --muted-foreground: 200 10% 45%;
+    --muted-foreground: 199 11% 50%;
     --accent: 200 16% 12%;
-    --accent-foreground: 210 20% 90%;
+    --accent-foreground: 200 22% 92%;
     --destructive: 0 70% 50%;
     --destructive-foreground: 210 20% 90%;
-    --border: 200 16% 14%;
+    --border: 200 18% 14%;
     --input: 200 16% 12%;
     --ring: 168 60% 50%;
-    --radius: 0.5rem;
+    --radius: 0.75rem;
+
+    /* PRISM material tokens */
+    --prism-bg: #06080b;
+    --prism-mint: #5eead4;
+    --prism-mint-dim: #2dd4bf;
+    --prism-cyan: #38bdf8;
+    --prism-ice: #a5f3fc;
+    --prism-ink: #e7eef0;
+    --prism-muted: #8a9aa2;
+    --prism-hairline: rgba(126, 164, 177, 0.13);
+    --prism-hairline-strong: rgba(126, 164, 177, 0.22);
+    --font-sans: Inter, "Inter var", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  ::selection {
+    background: rgba(94, 234, 212, 0.25);
+    color: #f0fffc;
   }
 }
 
@@ -33,10 +51,14 @@
     @apply border-border;
   }
 
+  html {
+    color-scheme: dark;
+  }
+
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
-    font-family: Inter, system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
@@ -44,8 +66,8 @@
 
   /* Custom scrollbar */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
   }
 
   ::-webkit-scrollbar-track {
@@ -53,30 +75,249 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: hsl(var(--border));
-    border-radius: 3px;
+    background: rgba(126, 164, 177, 0.2);
+    border-radius: 999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: hsl(var(--muted-foreground));
+    background: rgba(94, 234, 212, 0.35);
   }
 }
 
 @layer components {
+  /* ── Surfaces ─────────────────────────────────────────────── */
   .prism-surface {
-    background-color: hsl(var(--card));
-    border: 1px solid hsl(var(--border));
+    position: relative;
+    background:
+      linear-gradient(180deg, rgba(22, 31, 38, 0.72) 0%, rgba(10, 14, 18, 0.9) 100%);
+    border: 1px solid var(--prism-hairline);
     border-radius: var(--radius);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.045),
+      0 22px 44px -30px rgba(0, 0, 0, 0.95);
+    backdrop-filter: blur(6px);
   }
 
-  .prism-text-muted {
-    color: hsl(var(--muted-foreground));
+  .prism-surface-soft {
+    background: rgba(255, 255, 255, 0.022);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: calc(var(--radius) - 2px);
   }
 
-  .prism-accent-text {
-    color: hsl(168 60% 60%);
+  .prism-card-hover {
+    transition:
+      border-color 240ms ease,
+      transform 240ms cubic-bezier(0.2, 0.7, 0.2, 1),
+      box-shadow 240ms ease,
+      background-color 240ms ease;
   }
 
+  .prism-card-hover:hover {
+    border-color: rgba(94, 234, 212, 0.34);
+    transform: translateY(-2px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 26px 50px -28px rgba(0, 0, 0, 0.95),
+      0 0 34px -20px rgba(94, 234, 212, 0.45);
+  }
+
+  /* ── Hero panel ───────────────────────────────────────────── */
+  .prism-hero {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--prism-hairline-strong);
+    border-radius: 18px;
+    background:
+      radial-gradient(120% 150% at 0% 0%, rgba(45, 212, 191, 0.11), transparent 46%),
+      radial-gradient(90% 130% at 100% 0%, rgba(56, 189, 248, 0.09), transparent 52%),
+      linear-gradient(180deg, rgba(17, 24, 30, 0.92) 0%, rgba(7, 11, 15, 0.96) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.055),
+      0 40px 70px -50px rgba(0, 0, 0, 1);
+  }
+
+  .prism-hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(94, 234, 212, 0.65) 28%,
+      rgba(56, 189, 248, 0.55) 62%,
+      transparent 100%
+    );
+    background-size: 220% 100%;
+    animation: prism-sheen 9s linear infinite;
+    pointer-events: none;
+  }
+
+  .prism-hero::after {
+    content: "";
+    position: absolute;
+    top: -140px;
+    right: -90px;
+    width: 360px;
+    height: 360px;
+    background: radial-gradient(circle, rgba(94, 234, 212, 0.15), transparent 66%);
+    filter: blur(10px);
+    pointer-events: none;
+  }
+
+  .prism-hero > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ── Typography ───────────────────────────────────────────── */
+  .prism-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #7f959d;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+  }
+
+  .prism-gradient-text {
+    background: linear-gradient(104deg, #f3fbfa 0%, #c3f7ec 34%, #8bdcf9 68%, #e9fffb 100%);
+    background-size: 180% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: prism-text-flow 12s ease-in-out infinite;
+  }
+
+  .prism-mono {
+    font-family: var(--font-mono);
+    font-variant-ligatures: none;
+  }
+
+  .prism-hairline {
+    height: 1px;
+    width: 100%;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgba(126, 164, 177, 0.22) 18%,
+      rgba(126, 164, 177, 0.22) 82%,
+      transparent
+    );
+  }
+
+  /* ── Rows, chips, skeletons ───────────────────────────────── */
+  .prism-row {
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.016);
+    border-radius: calc(var(--radius) - 2px);
+    transition:
+      border-color 180ms ease,
+      background-color 180ms ease,
+      transform 180ms ease;
+  }
+
+  .prism-row:hover {
+    border-color: rgba(94, 234, 212, 0.24);
+    background: rgba(94, 234, 212, 0.04);
+  }
+
+  .prism-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.03);
+    border-radius: 999px;
+    padding: 3px 10px;
+    color: #93a6ae;
+    font-size: 11px;
+    line-height: 1.5;
+    font-family: var(--font-mono);
+  }
+
+  .prism-skeleton {
+    position: relative;
+    overflow: hidden;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .prism-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgba(94, 234, 212, 0.09),
+      transparent
+    );
+    transform: translateX(-100%);
+    animation: prism-shimmer 1.8s ease-in-out infinite;
+  }
+
+  /* ── Accent bar (language / progress) ─────────────────────── */
+  .prism-bar {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+
+  .prism-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #2dd4bf, #5eead4 45%, #38bdf8);
+    box-shadow: 0 0 14px -2px rgba(94, 234, 212, 0.55);
+    transition: width 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  /* ── Rail (timeline) ──────────────────────────────────────── */
+  .prism-rail::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 10px;
+    bottom: 10px;
+    width: 1px;
+    background: linear-gradient(
+      180deg,
+      rgba(94, 234, 212, 0.55),
+      rgba(56, 189, 248, 0.3) 45%,
+      rgba(126, 164, 177, 0.08)
+    );
+  }
+
+  /* ── Page ambient glow ────────────────────────────────────── */
+  .prism-page-ambient {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(58rem 32rem at 50% -10%, rgba(45, 212, 191, 0.08), transparent 70%),
+      radial-gradient(46rem 28rem at 94% 4%, rgba(56, 189, 248, 0.06), transparent 72%),
+      radial-gradient(40rem 26rem at 4% 96%, rgba(45, 212, 191, 0.04), transparent 72%);
+  }
+
+  .prism-dotgrid {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image: radial-gradient(rgba(148, 180, 192, 0.13) 1px, transparent 1px);
+    background-size: 26px 26px;
+    mask-image: radial-gradient(70% 60% at 50% 0%, black, transparent 78%);
+    opacity: 0.25;
+  }
+
+  /* ── Status dots ──────────────────────────────────────────── */
   .prism-status-dot {
     width: 8px;
     height: 8px;
@@ -86,18 +327,22 @@
 
   .prism-status-success {
     background-color: #34d399;
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14);
   }
 
   .prism-status-warning {
     background-color: #fbbf24;
+    box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.14);
   }
 
   .prism-status-error {
     background-color: #f87171;
+    box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.14);
   }
 
   .prism-status-info {
     background-color: #60a5fa;
+    box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.14);
   }
 
   .prism-status-neutral {
@@ -123,6 +368,125 @@
       radial-gradient(circle at 40% 80%, rgba(94, 234, 212, 0.02) 0%, transparent 50%);
     animation: pulse 8s ease-in-out infinite;
   }
+
+  /* Moving dashes on the focused relationships in the architecture graph */
+  @keyframes prism-edge-flow {
+    to {
+      stroke-dashoffset: -28;
+    }
+  }
+
+  .prism-edge-flow {
+    animation: prism-edge-flow 0.9s linear infinite;
+  }
+
+  /* Soft halo behind the central project node */
+  @keyframes prism-hub-pulse {
+    0%, 100% {
+      opacity: 0.35;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.6;
+      transform: scale(1.06);
+    }
+  }
+
+  .prism-hub-pulse {
+    animation: prism-hub-pulse 4s ease-in-out infinite;
+  }
+
+  /* ── Motion ───────────────────────────────────────────────── */
+  @keyframes prism-sheen {
+    0% {
+      background-position: 0% 0;
+    }
+    100% {
+      background-position: 220% 0;
+    }
+  }
+
+  @keyframes prism-text-flow {
+    0%, 100% {
+      background-position: 0% 50%;
+    }
+    50% {
+      background-position: 100% 50%;
+    }
+  }
+
+  @keyframes prism-shimmer {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(100%);
+    }
+  }
+
+  @keyframes prism-label-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes prism-reveal {
+    from {
+      opacity: 0;
+      transform: translateY(14px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .prism-reveal {
+    animation: prism-reveal 700ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+    animation-delay: var(--reveal-delay, 0ms);
+  }
+
+  @keyframes prism-float {
+    0%, 100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-6px);
+    }
+  }
+
+  .prism-float {
+    animation: prism-float 7s ease-in-out infinite;
+  }
+
+  @keyframes prism-spin-slow {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .prism-spin-slow {
+    animation: prism-spin-slow 14s linear infinite;
+  }
+
+  @keyframes prism-pulse-ring {
+    0% {
+      box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.32);
+    }
+    70% {
+      box-shadow: 0 0 0 12px rgba(94, 234, 212, 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(94, 234, 212, 0);
+    }
+  }
+
+  .prism-pulse-ring {
+    animation: prism-pulse-ring 2.4s ease-out infinite;
+  }
 }
 
 @layer utilities {
@@ -137,5 +501,55 @@
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+}
+
+/* React Flow chrome, tuned to the PRISM palette. Kept unlayered so it wins
+   over reactflow/dist/style.css, which is imported unlayered too. */
+.prism-graph .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid #1a2430;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.prism-graph .react-flow__controls-button {
+  width: 26px;
+  height: 26px;
+  background: #0a1017;
+  border: none;
+  border-bottom: 1px solid #16202a;
+  color: #94a3b8;
+}
+
+.prism-graph .react-flow__controls-button:hover {
+  background: #101a24;
+  color: #e2e8f0;
+}
+
+.prism-graph .react-flow__controls-button svg {
+  fill: currentColor;
+  max-width: 12px;
+  max-height: 12px;
+}
+
+.prism-graph .react-flow__minimap {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prism-hero::before,
+  .prism-gradient-text,
+  .prism-reveal,
+  .prism-float,
+  .prism-spin-slow,
+  .prism-pulse-ring,
+  .prism-skeleton::after {
+    animation: none;
+  }
+
+  .prism-card-hover:hover {
+    transform: none;
   }
 }

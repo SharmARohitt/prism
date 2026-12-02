@@ -12,13 +12,13 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
     return (
       <div
         ref={ref}
-        className={cn("h-2 w-full overflow-hidden rounded-full bg-secondary", className)}
+        className={cn(
+          "prism-bar h-2 w-full overflow-hidden rounded-full bg-white/[0.06]",
+          className
+        )}
         {...props}
       >
-        <div
-          className="h-full rounded-full bg-primary transition-all duration-300"
-          style={{ width: `${pct}%` }}
-        />
+        <span style={{ width: `${pct}%` }} />
       </div>
     );
   }
