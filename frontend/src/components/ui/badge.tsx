@@ -3,18 +3,26 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors",
+  "inline-flex items-center gap-1 rounded-full border px-2.5 py-[3px] text-[11px] font-medium leading-4 tracking-tight transition-colors",
   {
     variants: {
       variant: {
-        default: "border-transparent bg-primary/20 text-primary",
-        secondary: "border-transparent bg-secondary text-secondary-foreground",
-        destructive: "border-transparent bg-destructive/20 text-destructive",
-        outline: "text-foreground",
-        success: "border-transparent bg-green-500/20 text-green-400",
-        warning: "border-transparent bg-yellow-500/20 text-yellow-400",
-        error: "border-transparent bg-red-500/20 text-red-400",
-        info: "border-transparent bg-blue-500/20 text-blue-400",
+        default:
+          "border-prism-mint/25 bg-prism-mint/[0.12] text-prism-mint",
+        secondary:
+          "border-white/10 bg-white/[0.055] text-slate-300",
+        destructive:
+          "border-red-500/25 bg-red-500/[0.12] text-red-300",
+        outline:
+          "border-white/15 bg-transparent text-slate-300",
+        success:
+          "border-emerald-400/25 bg-emerald-400/[0.12] text-emerald-300",
+        warning:
+          "border-amber-400/25 bg-amber-400/[0.12] text-amber-300",
+        error:
+          "border-red-400/25 bg-red-400/[0.12] text-red-300",
+        info:
+          "border-sky-400/25 bg-sky-400/[0.12] text-sky-300",
       },
     },
     defaultVariants: { variant: "default" },

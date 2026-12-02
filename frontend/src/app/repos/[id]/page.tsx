@@ -1,78 +1,140 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
-  GitBranch,
-  FileCode,
-  Boxes,
-  Clock,
-  TrendingUp,
-  GitCommit,
   AlertTriangle,
-  RefreshCw,
+  ArrowRight,
+  Boxes,
   CheckCircle2,
+  Clock3,
+  Database,
+  FileCode2,
+  GitBranch,
+  GitCommit,
+  HardDrive,
+  Network,
+  RefreshCw,
+  Settings2,
+  ShieldCheck,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { api, type RepositoryOverview } from "@/lib/api";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ActivityDigest, PlainEnglishProgress } from "@/components/ActivityDigest";
 import { ArchitectureGraph } from "@/components/graph/ArchitectureGraph";
-import { shortSha, formatDate } from "@/lib/utils";
+import { PageHeader } from "@/components/PageHeader";
+import { useRepository } from "@/components/RepositoryContext";
+import { api, type RepositoryOverview } from "@/lib/api";
+import { formatBytes, formatDate, formatDateTime, shortSha } from "@/lib/utils";
 
 export default function RepositoryDashboard() {
   const params = useParams();
   const router = useRouter();
   const repoId = params.id as string;
-  const [overview, setOverview] = useState<RepositoryOverview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState(false);
-  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const { selectedBranch, branches, refresh, loading: repositoryLoading, error: repositoryError } = useRepository();
+  const overviewKey = JSON.stringify([repoId, selectedBranch]);
+  const [overviewState, setOverviewState] = useState<{ key: string; overview: RepositoryOverview } | null>(null);
+  const [loadingState, setLoadingState] = useState({ key: overviewKey, loading: true });
+  const [errorState, setErrorState] = useState<{ key: string; error: string | null }>({ key: overviewKey, error: null });
+  const [syncState, setSyncState] = useState({ key: overviewKey, syncing: false, message: null as string | null });
+  const overviewRequestRef = useRef(0);
+  const activeBranchRef = useRef(selectedBranch);
+  const overviewKeyRef = useRef(overviewKey);
+  activeBranchRef.current = selectedBranch;
+  overviewKeyRef.current = overviewKey;
+  const overview = overviewState?.key === overviewKey ? overviewState.overview : null;
+  const loading = loadingState.key === overviewKey ? loadingState.loading : Boolean(selectedBranch);
+  const error = errorState.key === overviewKey ? errorState.error : null;
+  const syncing = syncState.key === overviewKey && syncState.syncing;
+  const syncMessage = syncState.key === overviewKey ? syncState.message : null;
 
   const fetchOverview = useCallback(async () => {
-    try {
-      const ov = await api.getOverview(repoId);
-      setOverview(ov);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load repository");
-    } finally {
-      setLoading(false);
+    if (!selectedBranch || activeBranchRef.current !== selectedBranch || overviewKey !== overviewKeyRef.current) {
+      if (activeBranchRef.current === selectedBranch && overviewKey === overviewKeyRef.current) {
+        overviewRequestRef.current += 1;
+        setOverviewState(null);
+        setErrorState({ key: overviewKey, error: null });
+        setLoadingState({ key: overviewKey, loading: false });
+      }
+      return;
     }
-  }, [repoId]);
+    const requestId = ++overviewRequestRef.current;
+    try {
+      const next = await api.getOverview(repoId, selectedBranch);
+      if (requestId !== overviewRequestRef.current || activeBranchRef.current !== selectedBranch || overviewKey !== overviewKeyRef.current) return;
+      setOverviewState({ key: overviewKey, overview: next });
+      setErrorState({ key: overviewKey, error: null });
+    } catch (e) {
+      if (requestId === overviewRequestRef.current && activeBranchRef.current === selectedBranch && overviewKey === overviewKeyRef.current) {
+        setErrorState({ key: overviewKey, error: e instanceof Error ? e.message : "Failed to load repository" });
+      }
+    } finally {
+      if (requestId === overviewRequestRef.current && activeBranchRef.current === selectedBranch && overviewKey === overviewKeyRef.current) {
+        setLoadingState({ key: overviewKey, loading: false });
+      }
+    }
+  }, [repoId, selectedBranch, overviewKey]);
 
-  // Auto-refresh the overview every 60 seconds so new commits appear
   useEffect(() => {
-    fetchOverview();
-    const interval = setInterval(fetchOverview, 60_000);
-    return () => clearInterval(interval);
-  }, [fetchOverview]);
+    setLoadingState({ key: overviewKey, loading: true });
+    setOverviewState(null);
+    setErrorState({ key: overviewKey, error: null });
+    void fetchOverview();
+    if (!selectedBranch) return;
+    const interval = window.setInterval(() => void fetchOverview(), 60_000);
+    return () => {
+      window.clearInterval(interval);
+      overviewRequestRef.current += 1;
+    };
+  }, [fetchOverview, selectedBranch, overviewKey]);
 
   const handleSync = async () => {
-    setSyncing(true);
-    setSyncMsg(null);
+    const branchAtStart = selectedBranch;
+    const keyAtStart = overviewKey;
+    setSyncState({ key: keyAtStart, syncing: true, message: null });
     try {
-      const result = await api.syncRepo(repoId);
-      setSyncMsg(
-        result.head_sha
-          ? `Up to date at ${result.head_sha.substring(0, 12)}`
-          : "Sync triggered",
-      );
-      // Refresh overview after sync
-      await fetchOverview();
+      await api.syncRepo(repoId);
+      if (activeBranchRef.current !== branchAtStart || overviewKeyRef.current !== keyAtStart) return;
+      setSyncState({ key: keyAtStart, syncing: true, message: "Sync requested. New commits will appear as branch analysis completes." });
+      await Promise.all([fetchOverview(), refresh()]);
     } catch (e) {
-      setSyncMsg(e instanceof Error ? e.message : "Sync failed");
+      if (activeBranchRef.current === branchAtStart && overviewKeyRef.current === keyAtStart) {
+        setSyncState({ key: keyAtStart, syncing: false, message: e instanceof Error ? e.message : "Sync failed" });
+      }
     } finally {
-      setSyncing(false);
+      if (activeBranchRef.current === branchAtStart && overviewKeyRef.current === keyAtStart) {
+        setSyncState((current) => ({ ...current, syncing: false }));
+      }
     }
   };
 
-  if (loading) {
+  if (loading && !overview) {
+    return (
+      <div className="mx-auto max-w-7xl space-y-4 px-4 py-8">
+        <div className="prism-surface h-40 animate-pulse" />
+        <div className="grid gap-4 sm:grid-cols-3">{[0, 1, 2].map((item) => <div key={item} className="prism-surface h-28 animate-pulse" />)}</div>
+      </div>
+    );
+  }
+
+  if (repositoryError && !overview) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-8">
-        <div className="text-sm text-prism-text-muted animate-pulse">
-          Loading repository intelligence…
-        </div>
+        <p className="text-sm text-prism-danger">{repositoryError}</p>
+        <Button variant="outline" className="mt-4" onClick={() => router.push("/")}>Back to repositories</Button>
+      </div>
+    );
+  }
+
+  if (!repositoryLoading && !selectedBranch) {
+    return (
+      <div className="mx-auto max-w-7xl space-y-3 px-4 py-8">
+        <GitBranch className="h-5 w-5 text-prism-mint" />
+        <p className="text-sm text-slate-300">No accessible branch is available to summarize.</p>
+        <p className="text-xs text-prism-text-muted">Sync the repository or restore branch access, then refresh this page.</p>
+        <Button variant="outline" className="mt-2" onClick={() => router.push(`/repos/${repoId}/branches`)}>Open branches</Button>
       </div>
     );
   }
@@ -80,307 +142,188 @@ export default function RepositoryDashboard() {
   if (error || !overview) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-8">
-        <div className="text-sm text-prism-danger">{error || "Repository not found"}</div>
-        <Button variant="outline" className="mt-4" onClick={() => router.push("/")}>
-          Back to Repositories
-        </Button>
+        <p className="text-sm text-prism-danger">{error || "Repository not found"}</p>
+        <Button variant="outline" className="mt-4" onClick={() => router.push("/")}>Back to repositories</Button>
       </div>
     );
   }
 
   const repo = overview.repository;
+  const latest = overview.recent_commits[0];
+  const branch = branches.find((item) => item.name === overview.selected_branch);
+  const branchQuery = `?branch=${encodeURIComponent(overview.selected_branch)}`;
+  const latestHref = latest ? `/repos/${repoId}/commits/${latest.full_sha}${branchQuery}` : `/repos/${repoId}/timeline${branchQuery}`;
+  const affected = Array.from(new Set(latest?.explanation_detail?.affected_components ?? latest?.explanation_detail?.breakdown?.flatMap((point) => point.files) ?? [])).slice(0, 5);
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 space-y-6">
-      {/* Header */}
-      <div className="flex items-start justify-between">
-        <div>
-          <h1 className="text-xl font-semibold">{repo.full_name}</h1>
-          <div className="flex items-center gap-3 mt-1 text-sm text-prism-text-muted">
-            <span className="flex items-center gap-1">
-              <GitBranch className="h-3.5 w-3.5" />
-              {overview.default_branch}
-            </span>
-            <span className="font-mono text-xs">{shortSha(overview.commit_sha)}</span>
-            <Badge variant={overview.index_status === "completed" ? "success" : "warning"}>
-              {overview.index_status}
+    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
+      <PageHeader
+        eyebrow="Repository intelligence"
+        title={repo.full_name}
+        description="Start with the latest change, then follow its evidence into the branch history and code architecture."
+        meta={
+          <>
+            <span className="prism-chip"><GitBranch className="h-3 w-3 text-prism-mint" />{overview.selected_branch}</span>
+            <span className="prism-chip">snapshot {shortSha(overview.commit_sha)}</span>
+            <Badge variant={overview.analysis_current ? "success" : "warning"}>{overview.analysis_current ? "analysis current" : "analysis pending"}</Badge>
+            {syncMessage && <span className="prism-chip text-prism-mint"><CheckCircle2 className="h-3 w-3" />{syncMessage}</span>}
+          </>
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => void handleSync()} disabled={syncing}><RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />{syncing ? "Syncing…" : "Sync"}</Button>
+            <Button variant="outline" size="sm" onClick={() => router.push(`/repos/${repoId}/settings${branchQuery}`)}><Settings2 className="mr-1.5 h-3.5 w-3.5" />Settings</Button>
+            <Button size="sm" onClick={() => router.push(`/repos/${repoId}/timeline${branchQuery}`)}><Clock3 className="mr-1.5 h-3.5 w-3.5" />History</Button>
+          </>
+        }
+      />
+
+      <section className="prism-hero overflow-hidden border-prism-mint/25 px-5 py-5 sm:px-6">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="prism-eyebrow">Latest commit</span>
+              {latest?.category && <Badge variant="outline" className="text-[9px]">{latest.category}</Badge>}
+              {branch?.review_state && <Badge variant="secondary" className="text-[9px]">review: {branch.review_state.replace(/_/g, " ")}</Badge>}
+            </div>
+            <h2 className="mt-3 max-w-4xl text-[19px] font-medium leading-relaxed text-slate-50 sm:text-[22px]">
+              {latest?.explanation || latest?.message || "No commits have been recorded for this branch yet."}
+            </h2>
+            {latest && (
+              <>
+                <p className="mt-2 truncate font-mono text-[11px] text-slate-500" title={latest.message}>{latest.message}</p>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                  <span>{latest.author}</span><span>{formatDateTime(latest.committed_at)}</span><span className="font-mono">{latest.sha}</span>
+                </div>
+                {affected.length > 0 && (
+                  <div className="mt-4">
+                    <p className="prism-eyebrow mb-1.5">Important affected components</p>
+                    <div className="flex flex-wrap gap-1.5">{affected.map((component) => <span key={component} className="max-w-full truncate rounded-md border border-sky-400/20 bg-sky-400/[0.05] px-2 py-1 font-mono text-[10px] text-sky-200">{component}</span>)}</div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-col gap-2 sm:flex-row lg:flex-col">
+            <Button asChild size="sm"><Link href={latestHref}>Open full evidence<ArrowRight className="ml-1.5 h-3.5 w-3.5" /></Link></Button>
+            {latest && <Button asChild variant="outline" size="sm"><Link href={`/repos/${repoId}/architecture?commit=${encodeURIComponent(latest.full_sha)}&branch=${encodeURIComponent(overview.selected_branch)}`}><Network className="mr-1.5 h-3.5 w-3.5" />Impact map</Link></Button>}
+          </div>
+        </div>
+      </section>
+
+      <ActivityDigest key={overview.selected_branch} repoId={repoId} branch={overview.selected_branch} />
+      <PlainEnglishProgress repoId={repoId} onSettled={fetchOverview} />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard icon={<FileCode2 className="h-3.5 w-3.5" />} label="Files" value={overview.total_files} />
+        <StatCard icon={<Boxes className="h-3.5 w-3.5" />} label="Code parts" value={overview.total_symbols} />
+        <StatCard icon={<Network className="h-3.5 w-3.5" />} label="Evidence links" value={overview.total_relationships} />
+        <StatCard icon={<GitCommit className="h-3.5 w-3.5" />} label="Recent commits" value={overview.recent_commits.length} />
+      </div>
+
+      <Card className="prism-reveal overflow-hidden border-sky-400/20 bg-gradient-to-br from-sky-400/[0.055] via-white/[0.018] to-prism-mint/[0.035]">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2"><HardDrive className="h-4 w-4 text-prism-mint" />Repository storage</CardTitle>
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-prism-text-muted">Cached local measurements. Source size is the selected branch snapshot; mirror size includes the full Git history stored on this machine.</p>
+            </div>
+            <Badge variant={overview.storage.status === "ready" ? "success" : overview.storage.status === "stale" ? "warning" : "secondary"} className="text-[9px]">
+              {overview.storage.status === "ready" ? "ready" : overview.storage.status === "stale" ? "snapshot changed" : "measuring"}
             </Badge>
           </div>
-        </div>
-        <div className="flex gap-2 items-center">
-          {syncMsg && (
-            <span className="text-xs text-prism-text-muted flex items-center gap-1">
-              <CheckCircle2 className="h-3 w-3 text-prism-success" />
-              {syncMsg}
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="prism-surface group relative overflow-hidden p-4 transition-colors hover:border-sky-400/30">
+              <div className="flex items-center justify-between gap-3">
+                <span className="prism-eyebrow flex items-center gap-1.5"><FileCode2 className="h-3 w-3 text-sky-300" />{overview.storage.status === "stale" ? "Last analyzed source" : "Source snapshot"}</span>
+                <span className="font-mono text-[9px] text-slate-600">{shortSha(overview.storage.snapshot_sha)}</span>
+              </div>
+              <p className="mt-3 text-[28px] font-semibold leading-none tabular-nums text-slate-50">{overview.storage.source_bytes === null ? "Measuring…" : formatBytes(overview.storage.source_bytes)}</p>
+              <p className="mt-2 text-[11px] text-slate-500">{overview.storage.source_file_count === null ? "Git files at the analyzed commit" : `${overview.storage.source_file_count.toLocaleString()} Git files at the analyzed commit`}</p>
+            </div>
+            <div className="prism-surface group relative overflow-hidden p-4 transition-colors hover:border-prism-mint/30">
+              <div className="flex items-center justify-between gap-3">
+                <span className="prism-eyebrow flex items-center gap-1.5"><Database className="h-3 w-3 text-prism-mint" />Local Git mirror</span>
+                <span className="font-mono text-[9px] text-slate-600">persistent</span>
+              </div>
+              <p className="mt-3 text-[28px] font-semibold leading-none tabular-nums text-slate-50">{overview.storage.mirror_bytes === null ? "Measuring…" : formatBytes(overview.storage.mirror_bytes)}</p>
+              <p className="mt-2 text-[11px] text-slate-500">History and Git objects stored by PRISM</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-[10px] text-slate-500" aria-live="polite">
+            <span className="flex items-center gap-1.5">
+              {overview.storage.status === "ready" ? <CheckCircle2 className="h-3 w-3 text-emerald-300" /> : overview.storage.status === "stale" ? <AlertTriangle className="h-3 w-3 text-amber-300" /> : <Clock3 className="h-3 w-3 text-sky-300" />}
+              {overview.storage.status === "ready" ? "Ready for this snapshot. Opening the dashboard reuses these cached sizes." : overview.storage.status === "stale" ? "The branch head moved. Fresh source size appears after snapshot analysis completes." : "Sizes are measured in the background; opening the dashboard does not rescan disk."}
             </span>
+            <span>Local PRISM storage, not a provider size estimate.</span>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="overflow-hidden">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div><CardTitle className="flex items-center gap-2"><Network className="h-4 w-4 text-prism-mint" />Architecture at this branch head</CardTitle><p className="mt-1 text-xs text-prism-text-muted">A snapshot-specific map. Open the full view to search parts, inspect evidence, and follow source links.</p></div>
+            <Button asChild variant="outline" size="sm"><Link href={`/repos/${repoId}/architecture?branch=${encodeURIComponent(overview.selected_branch)}`}>Open architecture<ArrowRight className="ml-1.5 h-3.5 w-3.5" /></Link></Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {overview.commit_sha ? (
+            <ArchitectureGraph repoId={repoId} repoName={repo.full_name} branch={overview.selected_branch} className="h-[520px] w-full" />
+          ) : (
+            <div className="flex h-52 flex-col items-center justify-center gap-2 px-6 text-center">
+              <Network className="h-5 w-5 text-prism-mint" />
+              <p className="text-sm text-slate-300">No analyzed snapshot is available for this branch yet.</p>
+              <p className="max-w-lg text-xs text-prism-text-muted">
+                {overview.index_version?.errors[0] || "Sync or finish branch analysis to draw architecture. Stored commit history remains available."}
+              </p>
+            </div>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSync}
-            disabled={syncing}
-            title="Check for new commits now"
-          >
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-            {syncing ? "Syncing…" : "Sync"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => router.push(`/repos/${repoId}/timeline`)}
-          >
-            <Clock className="mr-1.5 h-3.5 w-3.5" />
-            Timeline
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => router.push(`/repos/${repoId}/settings`)}
-          >
-            Settings
-          </Button>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
-      {/* Stats row */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatCard
-          icon={<FileCode className="h-4 w-4" />}
-          label="Files"
-          value={overview.total_files}
-        />
-        <StatCard
-          icon={<Boxes className="h-4 w-4" />}
-          label="Symbols"
-          value={overview.total_symbols}
-        />
-        <StatCard
-          icon={<GitBranch className="h-4 w-4" />}
-          label="Relationships"
-          value={overview.total_relationships}
-        />
-        <StatCard
-          icon={<GitCommit className="h-4 w-4" />}
-          label="Commits"
-          value={overview.recent_commits.length}
-        />
-      </div>
-
-      {/* Language distribution */}
-      {overview.languages.length > 0 && (
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]">
         <Card>
-          <CardHeader>
-            <CardTitle>Language Distribution</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {overview.languages.map((lang) => (
-                <div key={lang.language} className="flex items-center gap-3">
-                  <span className="w-24 text-sm font-medium">{lang.language}</span>
-                  <div className="flex-1 h-2 rounded-full bg-secondary overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{
-                        width: `${lang.percentage}%`,
-                        backgroundColor: "#2dd4bf",
-                        opacity: 0.7,
-                      }}
-                    />
-                  </div>
-                  <span className="w-28 text-xs text-prism-text-muted text-right">
-                    {lang.file_count} files · {lang.symbol_count} sym
-                  </span>
-                  <span className="w-10 text-xs text-prism-text-muted text-right">
-                    {lang.percentage}%
-                  </span>
-                </div>
-              ))}
-            </div>
+          <CardHeader className="pb-3"><div className="flex items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><GitCommit className="h-4 w-4 text-prism-mint" />Recent branch history</CardTitle><Link href={`/repos/${repoId}/timeline${branchQuery}`} className="text-[11px] text-prism-mint">View all<ArrowRight className="ml-1 inline h-3 w-3" /></Link></div></CardHeader>
+          <CardContent className="space-y-1">
+            {overview.recent_commits.slice(0, 6).map((commit) => (
+              <Link key={commit.full_sha} href={`/repos/${repoId}/commits/${commit.full_sha}?branch=${encodeURIComponent(overview.selected_branch)}`} className="prism-row block px-3 py-2.5">
+                <p className="line-clamp-2 text-[13px] leading-relaxed text-slate-200">{commit.explanation || commit.message}</p>
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-600"><span className="font-mono">{commit.sha}</span><span>{commit.author}</span><span>{formatDate(commit.committed_at)}</span></p>
+              </Link>
+            ))}
           </CardContent>
         </Card>
-      )}
 
-      {/* ── Architecture Graph ────────────────────────────── */}
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="text-base font-semibold">Code Architecture Graph</h2>
-            <p className="text-xs text-prism-text-muted mt-0.5">
-              Click any node to explore its relationships and evidence. Switch levels to
-              change the level of detail.
-            </p>
-          </div>
-        </div>
-
-        {overview.index_status === "completed" ? (
-          <ArchitectureGraph repoId={repoId} className="h-[600px] w-full" />
-        ) : (
-          <div
-            className="flex items-center justify-center h-48 rounded-lg border text-sm text-prism-text-muted"
-            style={{ borderColor: "#1a1f28", backgroundColor: "#0c0f14" }}
-          >
-            Indexing in progress — graph will appear when indexing completes.
-          </div>
-        )}
-      </div>
-
-      {/* Frequently changed files */}
-      {overview.frequently_changed.length > 0 && (
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4" />
-              Frequently Changed Files
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {overview.frequently_changed.map((file, i) => (
-                <div
-                  key={i}
-                  className="flex items-center justify-between rounded-md border border-border bg-card/50 px-3 py-2"
-                >
-                  <span className="font-mono text-xs truncate max-w-[55%]">
-                    {file.file_path}
-                  </span>
-                  <div className="flex items-center gap-3 text-xs text-prism-text-muted">
-                    <span>{file.change_count} changes</span>
-                    <span>{formatDate(file.last_modified)}</span>
-                    <Badge
-                      variant={
-                        file.status === "possibly_unused"
-                          ? "warning"
-                          : file.status === "active"
-                          ? "success"
-                          : "secondary"
-                      }
-                      className="text-xs"
-                    >
-                      {file.status.replace(/_/g, " ")}
-                    </Badge>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Recent commits */}
-      {overview.recent_commits.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent Commits</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {overview.recent_commits.map((commit, i) => (
-                <div
-                  key={i}
-                  className="flex items-start gap-3 rounded-md border border-border bg-card/50 px-3 py-2"
-                >
-                  <GitCommit className="h-4 w-4 text-prism-text-muted mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate">{commit.message}</p>
-                    <p className="text-xs text-prism-text-muted mt-0.5">
-                      {commit.author} · {formatDate(commit.committed_at)}
-                    </p>
-                  </div>
-                  <span className="font-mono text-xs text-prism-text-muted shrink-0">
-                    {commit.sha}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Index status details */}
-      {overview.index_version && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              Index Status Details
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <MiniStat label="Files indexed" value={overview.index_version.files_indexed} />
-              <MiniStat label="Symbols extracted" value={overview.index_version.symbols_indexed} />
-              <MiniStat
-                label="Relationships"
-                value={overview.index_version.relationships_indexed}
-              />
-            </div>
-            {overview.index_version.files_unsupported.length > 0 && (
-              <div className="pt-2 border-t border-border">
-                <p className="text-xs text-prism-text-muted mb-1">
-                  Unsupported files ({overview.index_version.files_unsupported.length}):
-                </p>
-                <div className="flex flex-wrap gap-1">
-                  {overview.index_version.files_unsupported.slice(0, 8).map((f, i) => (
-                    <Badge key={i} variant="outline" className="text-xs font-mono">
-                      {f.split("/").pop()}
-                    </Badge>
-                  ))}
-                  {overview.index_version.files_unsupported.length > 8 && (
-                    <span className="text-xs text-prism-text-muted">
-                      +{overview.index_version.files_unsupported.length - 8} more
-                    </span>
-                  )}
-                </div>
-              </div>
+          <CardHeader className="pb-3"><CardTitle>Snapshot notes</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Analyzer</span><span className="font-mono text-[10px] text-slate-400">{overview.index_version?.analyzer_version ?? overview.index_status}</span></div>
+            <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Branch head</span><span className="font-mono text-[10px] text-slate-400">{shortSha(overview.branch_head_commit_sha)}</span></div>
+            {overview.frequently_changed.length > 0 && (
+              <div className="border-t border-white/[0.06] pt-3"><p className="prism-eyebrow mb-2">Frequently touched in recent stored history</p><div className="space-y-2">{overview.frequently_changed.slice(0, 5).map((file) => <div key={file.file_path} className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-400">{file.file_path}</span><span className="text-[10px] text-slate-600">{file.change_count}×</span><Badge variant={file.status === "active" ? "success" : "secondary"} className="text-[8px]">{file.status === "active" ? "linked" : "limited evidence"}</Badge></div>)}</div></div>
             )}
-            {overview.index_version.errors.length > 0 && (
-              <div className="pt-2 border-t border-border">
-                <p className="text-xs text-prism-danger mb-1">
-                  Errors ({overview.index_version.errors.length}):
-                </p>
-                {overview.index_version.errors.slice(0, 3).map((e, i) => (
-                  <p key={i} className="text-xs text-prism-text-muted font-mono">
-                    {e}
-                  </p>
-                ))}
-              </div>
+            {(overview.index_version?.errors.length || overview.index_version?.warnings.length || 0) > 0 && (
+              <details className="border-t border-white/[0.06] pt-3"><summary className="cursor-pointer text-xs text-amber-300">Analysis warnings</summary><div className="mt-2 space-y-1 text-[10px] text-slate-500">{overview.index_version?.errors.map((item) => <p key={item}>{item}</p>)}{overview.index_version?.warnings.map((item) => <p key={item}>{item}</p>)}</div></details>
             )}
           </CardContent>
         </Card>
+      </div>
+
+      {!overview.analysis_current && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.045] px-3 py-2.5 text-xs text-amber-200/80"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />This branch head has not finished current analysis. History may update as the snapshot job completes.</div>
       )}
     </div>
   );
 }
 
-function StatCard({
-  icon,
-  label,
-  value,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: number;
-}) {
+function StatCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: number }) {
   return (
-    <div className="rounded-md border border-border bg-card/50 px-4 py-3">
-      <div className="flex items-center gap-2 text-prism-text-muted">
-        {icon}
-        <span className="text-xs">{label}</span>
-      </div>
-      <p className="mt-2 text-2xl font-semibold tabular-nums">
-        {value.toLocaleString()}
-      </p>
-    </div>
-  );
-}
-
-function MiniStat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-md border border-border bg-card/50 px-3 py-2">
-      <p className="text-xs text-prism-text-muted">{label}</p>
-      <p className="text-lg font-semibold mt-0.5 tabular-nums">
-        {value.toLocaleString()}
-      </p>
+    <div className="prism-surface px-4 py-4">
+      <div className="flex items-center gap-2"><span className="text-prism-mint">{icon}</span><span className="prism-eyebrow">{label}</span></div>
+      <p className="mt-3 text-2xl font-semibold tabular-nums text-slate-100">{value.toLocaleString()}</p>
     </div>
   );
 }
