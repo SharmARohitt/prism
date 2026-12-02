@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   X,
   FileCode,
@@ -18,11 +19,15 @@ import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
 import type { NodeDetails, NodeRelationship } from "@/lib/graphTypes";
 import { NODE_TYPE_META, EDGE_TYPE_META, EVIDENCE_META } from "@/lib/graphTypes";
+import { buildCommitSourceHref, canOpenSourcePath, normalizeSourceRange } from "@/lib/sourceLinks";
 import { cn } from "@/lib/utils";
 
 interface NodeDetailsPanelProps {
   repoId: string;
   nodeId: string | null;
+  branch?: string;
+  commitSha?: string;
+  requestedCommitSha?: string;
   onClose: () => void;
   onNavigate: (nodeId: string) => void;
 }
@@ -32,30 +37,48 @@ type PanelTab = "simple" | "technical" | "evidence";
 export function NodeDetailsPanel({
   repoId,
   nodeId,
+  branch,
+  commitSha,
+  requestedCommitSha,
   onClose,
   onNavigate,
 }: NodeDetailsPanelProps) {
-  const [details, setDetails] = useState<NodeDetails | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const requestKey = JSON.stringify([repoId, nodeId, branch, commitSha]);
+  const [detailsState, setDetailsState] = useState<{ key: string; details: NodeDetails } | null>(null);
+  const [status, setStatus] = useState({ key: requestKey, loading: false, error: null as string | null });
   const [tab, setTab] = useState<PanelTab>("simple");
+  const details = detailsState?.key === requestKey ? detailsState.details : null;
+  const loading = nodeId ? (status.key === requestKey ? status.loading : true) : false;
+  const error = status.key === requestKey ? status.error : null;
 
   useEffect(() => {
     if (!nodeId) {
-      setDetails(null);
+      setDetailsState(null);
+      setStatus({ key: requestKey, loading: false, error: null });
       return;
     }
-    setLoading(true);
-    setError(null);
+    let cancelled = false;
+    setDetailsState(null);
+    setStatus({ key: requestKey, loading: true, error: null });
     api
-      .getNodeDetails(repoId, nodeId)
-      .then((d) => setDetails(d))
-      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load node details"))
-      .finally(() => setLoading(false));
-  }, [repoId, nodeId]);
+      .getNodeDetails(repoId, nodeId, { branch, commitSha })
+      .then((d) => {
+        if (!cancelled) {
+          setDetailsState({ key: requestKey, details: d });
+          setStatus({ key: requestKey, loading: false, error: null });
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setStatus({ key: requestKey, loading: false, error: e instanceof Error ? e.message : "Failed to load node details" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repoId, nodeId, branch, commitSha, requestKey]);
 
   if (!nodeId) return null;
 
+  const sourceSha = commitSha || details?.snapshot?.commit_sha;
   const typeMeta = details
     ? (NODE_TYPE_META[details.type] ?? NODE_TYPE_META["file"])
     : null;
@@ -138,8 +161,8 @@ export function NodeDetailsPanel({
           {/* Scrollable body */}
           <div className="flex-1 overflow-y-auto no-scrollbar">
             {tab === "simple" && <SimpleTab details={details} onNavigate={onNavigate} />}
-            {tab === "technical" && <TechnicalTab details={details} onNavigate={onNavigate} />}
-            {tab === "evidence" && <EvidenceTab details={details} />}
+            {tab === "technical" && <TechnicalTab details={details} repoId={repoId} sourceSha={sourceSha} branch={branch ?? details.branch?.name} onNavigate={onNavigate} />}
+            {tab === "evidence" && <EvidenceTab details={details} requestedCommitSha={requestedCommitSha} />}
           </div>
         </>
       )}
@@ -249,11 +272,32 @@ function SimpleTab({
 
 function TechnicalTab({
   details,
+  repoId,
+  sourceSha,
+  branch,
   onNavigate,
 }: {
   details: NodeDetails;
+  repoId: string;
+  sourceSha?: string;
+  branch?: string;
   onNavigate: (id: string) => void;
 }) {
+  const range = details.start_line != null
+    ? normalizeSourceRange(details.start_line, details.end_line)
+    : null;
+  const sourceHref = sourceSha && canOpenSourcePath(details.file_path, details.type)
+    ? buildCommitSourceHref({
+        repoId,
+        commitSha: sourceSha,
+        filePath: details.file_path,
+        branch,
+        start: range?.start,
+        end: range?.end,
+        nodeType: details.type,
+      })
+    : null;
+
   return (
     <div className="p-4 space-y-4 text-sm">
       {/* File location */}
@@ -264,6 +308,15 @@ function TechnicalTab({
             <span className="text-xs text-slate-500 ml-2">
               :{details.start_line}–{details.end_line}
             </span>
+          )}
+          {sourceHref && (
+            <Link
+              href={sourceHref}
+              className="mt-2 inline-flex items-center gap-1 text-[11px] text-prism-mint hover:text-prism-mint/80"
+            >
+              Open source at this snapshot
+              <ArrowUpRight className="h-3 w-3" />
+            </Link>
           )}
         </Section>
       )}
@@ -329,7 +382,7 @@ function TechnicalTab({
 
 /* ── Evidence tab ───────────────────────────────────────── */
 
-function EvidenceTab({ details }: { details: NodeDetails }) {
+function EvidenceTab({ details, requestedCommitSha }: { details: NodeDetails; requestedCommitSha?: string }) {
   return (
     <div className="p-4 space-y-4 text-sm">
       <Section icon={<Link2 className="h-3.5 w-3.5" />} title="Source Evidence">
@@ -349,6 +402,15 @@ function EvidenceTab({ details }: { details: NodeDetails }) {
         ) : (
           <p className="text-slate-600 text-xs">No evidence references recorded.</p>
         )}
+      </Section>
+
+      <Section icon={<GitCommit className="h-3.5 w-3.5" />} title="Snapshot Context">
+        <dl className="space-y-1.5 text-[11px]">
+          {details.branch && <div className="flex justify-between gap-3"><dt className="text-slate-600">Branch</dt><dd className="truncate font-mono text-slate-400">{details.branch.name}</dd></div>}
+          {details.snapshot && <div className="flex justify-between gap-3"><dt className="text-slate-600">Commit</dt><dd className="font-mono text-slate-400">{details.snapshot.commit_sha.slice(0, 10)}</dd></div>}
+          {details.snapshot && <div className="flex justify-between gap-3"><dt className="text-slate-600">Analyzer</dt><dd className="truncate font-mono text-slate-400">{details.snapshot.analyzer_version}</dd></div>}
+          {(requestedCommitSha || details.requested_commit_sha) && <div className="flex justify-between gap-3"><dt className="text-slate-600">Impact commit</dt><dd className="font-mono text-slate-400">{(requestedCommitSha || details.requested_commit_sha)?.slice(0, 10)}</dd></div>}
+        </dl>
       </Section>
 
       <div

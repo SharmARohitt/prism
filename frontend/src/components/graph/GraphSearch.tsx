@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { Search, X, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { NODE_TYPE_META, type SearchResult } from "@/lib/graphTypes";
@@ -9,53 +9,98 @@ import { cn } from "@/lib/utils";
 interface GraphSearchProps {
   repoId: string;
   onSelect: (nodeId: string) => void;
+  branch?: string;
+  commitSha?: string;
+  disabled?: boolean;
 }
 
-export function GraphSearch({ repoId, onSelect }: GraphSearchProps) {
+export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = false }: GraphSearchProps) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  const scopeKey = JSON.stringify([repoId, branch, commitSha]);
+  const queryKey = JSON.stringify([scopeKey, query.trim()]);
+  const [resultState, setResultState] = useState<{ key: string; results: SearchResult[]; hasSnapshot: boolean } | null>(null);
+  const [status, setStatus] = useState({ key: queryKey, loading: false, error: null as string | null });
   const [open, setOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const results = resultState?.key === queryKey ? resultState.results : [];
+  const hasSnapshot = resultState?.key === queryKey ? resultState.hasSnapshot : false;
+  const loading = status.key === queryKey && status.loading;
+  const error = status.key === queryKey ? status.error : null;
+
+  useEffect(() => {
+    requestRef.current += 1;
+    setQuery("");
+    setResultState(null);
+    setOpen(false);
+    setStatus({ key: queryKey, loading: false, error: null });
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    return () => {
+      requestRef.current += 1;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [repoId, branch, commitSha, disabled, scopeKey]);
 
   const search = useCallback(
     (q: string) => {
-      if (q.trim().length < 2) {
-        setResults([]);
+      const value = q.trim();
+      const key = JSON.stringify([scopeKey, value]);
+      if (disabled || value.length < 2) {
+        requestRef.current += 1;
+        setResultState(null);
+        setStatus({ key, loading: false, error: null });
         setOpen(false);
         return;
       }
-      setLoading(true);
+      const requestId = ++requestRef.current;
+      setResultState(null);
+      setStatus({ key, loading: true, error: null });
+      setOpen(true);
       api
-        .searchGraph(repoId, q.trim(), 15)
+        .searchGraph(repoId, value, 15, { branch, commitSha })
         .then((r) => {
-          setResults(r.results);
-          setOpen(true);
+          if (requestId !== requestRef.current) return;
+          setResultState({ key, results: r.results, hasSnapshot: Boolean(r.snapshot) });
+          setStatus({ key, loading: false, error: null });
         })
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
+        .catch((e) => {
+          if (requestId === requestRef.current) {
+            setResultState(null);
+            setStatus({ key, loading: false, error: e instanceof Error ? e.message : "Search is unavailable" });
+          }
+        });
     },
-    [repoId],
+    [repoId, branch, commitSha, disabled, scopeKey],
   );
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setQuery(val);
+    requestRef.current += 1;
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => search(val), 250);
+    setResultState(null);
+    setStatus({ key: queryKey, loading: false, error: null });
+    setOpen(false);
+    if (!disabled && val.trim().length >= 2) {
+      debounceRef.current = setTimeout(() => search(val), 250);
+    }
   };
 
   const handleSelect = (nodeId: string) => {
+    requestRef.current += 1;
     onSelect(nodeId);
     setOpen(false);
     setQuery("");
-    setResults([]);
+    setResultState(null);
   };
 
   const handleClear = () => {
+    requestRef.current += 1;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
     setQuery("");
-    setResults([]);
+    setResultState(null);
+    setStatus({ key: queryKey, loading: false, error: null });
     setOpen(false);
     inputRef.current?.focus();
   };
@@ -80,11 +125,12 @@ export function GraphSearch({ repoId, onSelect }: GraphSearchProps) {
           ref={inputRef}
           value={query}
           onChange={handleChange}
-          onFocus={() => results.length > 0 && setOpen(true)}
+          onFocus={() => (results.length > 0 || error || hasSnapshot) && setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
-          placeholder="Search nodes…"
-          className="bg-transparent text-xs text-slate-200 placeholder:text-slate-600 outline-none flex-1 min-w-0"
+          placeholder={disabled ? "No snapshot to search" : "Search nodes…"}
+          className="bg-transparent text-xs text-slate-200 placeholder:text-slate-600 outline-none flex-1 min-w-0 disabled:opacity-50"
           aria-label="Search graph nodes"
+          disabled={disabled}
         />
         {query && (
           <button onClick={handleClear} className="text-slate-600 hover:text-slate-400">
@@ -138,7 +184,35 @@ export function GraphSearch({ repoId, onSelect }: GraphSearchProps) {
         </div>
       )}
 
-      {open && query.length >= 2 && results.length === 0 && !loading && (
+      {open && query.trim().length >= 2 && loading && (
+        <div
+          className="absolute top-full mt-1 left-0 w-full z-50 flex items-center gap-2 rounded-md border px-3 py-2 text-xs text-slate-500"
+          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+        >
+          <Loader2 className="h-3 w-3 animate-spin text-teal-400" />
+          Searching this snapshot…
+        </div>
+      )}
+
+      {open && query.trim().length >= 2 && error && (
+        <div
+          className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border border-amber-400/20 px-3 py-2 text-xs leading-relaxed text-amber-300"
+          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+        >
+          Search is unavailable: {error}
+        </div>
+      )}
+
+      {open && query.trim().length >= 2 && !loading && !error && resultState && !hasSnapshot && (
+        <div
+          className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border px-3 py-2 text-xs leading-relaxed text-slate-500"
+          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+        >
+          No analyzed snapshot is available for this branch. Sync or finish analysis, then try again.
+        </div>
+      )}
+
+      {open && query.trim().length >= 2 && hasSnapshot && results.length === 0 && !loading && !error && (
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border px-3 py-2 text-xs text-slate-500"
           style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}

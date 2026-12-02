@@ -8,42 +8,46 @@
 
 // ── Node types ─────────────────────────────────────────────
 
+/** Backend SymbolType values, plus the file aggregate used by graph views. */
 export type GraphNodeType =
-  | "repository"
-  | "module"
   | "file"
+  | "module"
   | "class"
   | "function"
   | "method"
   | "interface"
   | "variable"
-  | "endpoint"
   | "import"
-  | "test"
+  | "endpoint"
+  | "database_model"
   | "config"
-  | "security_control"
-  | "security_finding";
+  | "test"
+  | "service";
 
 export type EvidenceClass =
   | "statically_verified"
   | "inferred"
-  | "runtime_observed"
   | "unknown";
 
 export type RelationType =
+  | "contains"
   | "imports"
   | "calls"
   | "references"
-  | "contains"
   | "implements"
-  | "inherits"
   | "depends_on"
-  | "invokes_api"
-  | "reads_config"
-  | "writes_data"
+  | "exposes_api"
+  | "exposes"
   | "tested_by"
+  | "tests"
+  | "affected_by"
   | "protected_by"
-  | "potentially_affected_by";
+  | "reads_from"
+  | "writes_to"
+  | "handles"
+  | "modifies"
+  | "introduces"
+  | "removes";
 
 export type GraphLevel = "module" | "file" | "symbol";
 
@@ -57,6 +61,7 @@ export interface ArchGraphNode {
   language: string | null;
   module: string | null;
   symbol_count: number;
+  file_count?: number;
   incoming_count: number;
   outgoing_count: number;
   change_count: number;
@@ -67,7 +72,11 @@ export interface ArchGraphNode {
   start_line: number | null;
   end_line: number | null;
   signature: string | null;
-  is_possibly_dead: boolean;
+  is_possibly_dead?: boolean;
+  is_changed?: boolean;
+  change_status?: string | null;
+  impact_depth?: number;
+  present_in_snapshot?: boolean;
 }
 
 // ── Graph edge ─────────────────────────────────────────────
@@ -83,22 +92,78 @@ export interface ArchGraphEdge {
   target_file: string | null;
   source_symbol: string | null;
   target_symbol: string | null;
+  evidence: string | null;
+  relationship_count: number;
+  impact_kind?: "changed" | "indirect";
+  dependency_hop?: number;
+}
+
+// ── Snapshot context ───────────────────────────────────────
+
+export interface GraphSnapshot {
+  id: string;
+  repository_id: string;
+  commit_sha: string;
+  analyzer_version: string;
+  analyzer_current: boolean;
+  status: string;
+  created_at: string | null;
+  completed_at: string | null;
+}
+
+export interface GraphBranchContext {
+  name: string;
+  head_commit_sha: string | null;
+  analyzed_commit_sha: string | null;
+  analysis_current: boolean;
+}
+
+export interface GraphContext {
+  snapshot: GraphSnapshot | null;
+  branch: GraphBranchContext | null;
+  requested_commit_sha: string | null;
 }
 
 // ── Full graph response ────────────────────────────────────
 
-export interface ArchGraphData {
+export interface ArchGraphData extends GraphContext {
   nodes: ArchGraphNode[];
   edges: ArchGraphEdge[];
   level: GraphLevel;
   total_symbols: number;
   total_files: number;
+  symbols_truncated?: boolean;
+  relationships_truncated?: boolean;
+  nodes_truncated?: boolean;
   coverage: {
     languages_analyzed: string[];
     relationship_types: string[];
     unsupported_files: number;
     limitations: string[];
   };
+}
+
+export interface CommitImpactGraph extends ArchGraphData {
+  commit_snapshot_sha: string;
+  impact_snapshot_sha: string;
+  changed_components: Array<{
+    path: string;
+    status: string;
+    additions: number;
+    deletions: number;
+  }>;
+  affected_symbols: Array<{
+    id: string;
+    name: string;
+    qualified_name: string | null;
+    file_path: string;
+    signature: string | null;
+  }>;
+  security_controls: ArchGraphEdge[];
+}
+
+export function isCommitImpactGraph(data: ArchGraphData): data is CommitImpactGraph {
+  return "impact_snapshot_sha" in data;
 }
 
 // ── Node details ───────────────────────────────────────────
@@ -112,9 +177,10 @@ export interface NodeRelationship {
   evidence_class: EvidenceClass;
   direction: "incoming" | "outgoing";
   line_number: number | null;
+  evidence: string | null;
 }
 
-export interface NodeDetails {
+export interface NodeDetails extends GraphContext {
   node_id: string;
   label: string;
   type: GraphNodeType;
@@ -150,7 +216,7 @@ export interface SearchResult {
   language: string | null;
 }
 
-export interface SearchResponse {
+export interface SearchResponse extends GraphContext {
   results: SearchResult[];
   total: number;
 }
@@ -167,10 +233,15 @@ export interface PathStep {
   plain_english: string;
 }
 
-export interface PathTraceResponse {
+export interface PathTraceResponse extends GraphContext {
   found: boolean;
   steps: PathStep[];
   message: string | null;
+  max_depth?: number;
+  symbols_truncated?: boolean;
+  files_truncated?: boolean;
+  relationships_truncated?: boolean;
+  truncated?: boolean;
 }
 
 // ── Visual constants ───────────────────────────────────────
@@ -179,9 +250,8 @@ export const NODE_TYPE_META: Record<
   GraphNodeType,
   { color: string; shape: string; icon: string; label: string }
 > = {
-  repository: { color: "#5eead4", shape: "diamond", icon: "▣", label: "Repository" },
-  module: { color: "#34d399", shape: "hexagon", icon: "📁", label: "Module" },
   file: { color: "#60a5fa", shape: "rect", icon: "📄", label: "File" },
+  module: { color: "#34d399", shape: "hexagon", icon: "📁", label: "Area" },
   class: { color: "#c084fc", shape: "rect", icon: "C", label: "Class" },
   function: { color: "#5eead4", shape: "rect", icon: "ƒ", label: "Function" },
   method: { color: "#67e8f9", shape: "rect", icon: "m", label: "Method" },
@@ -189,34 +259,38 @@ export const NODE_TYPE_META: Record<
   variable: { color: "#94a3b8", shape: "circle", icon: "v", label: "Variable" },
   endpoint: { color: "#f87171", shape: "rect", icon: "→", label: "API Endpoint" },
   import: { color: "#94a3b8", shape: "circle", icon: "↑", label: "Import" },
+  database_model: { color: "#fb923c", shape: "rect", icon: "DB", label: "Database Model" },
   test: { color: "#84cc16", shape: "rect", icon: "✓", label: "Test" },
   config: { color: "#a78bfa", shape: "rect", icon: "⚙", label: "Configuration" },
-  security_control: { color: "#22d3ee", shape: "shield", icon: "🛡", label: "Security Control" },
-  security_finding: { color: "#fb7185", shape: "triangle", icon: "!", label: "Security Finding" },
+  service: { color: "#22d3ee", shape: "hexagon", icon: "S", label: "Service" },
 };
 
 export const EDGE_TYPE_META: Record<
   RelationType,
   { label: string; color: string; dashed: boolean }
 > = {
+  contains: { label: "contains", color: "#475569", dashed: false },
   imports: { label: "imports", color: "#60a5fa", dashed: false },
   calls: { label: "calls", color: "#5eead4", dashed: false },
   references: { label: "references", color: "#94a3b8", dashed: false },
-  contains: { label: "contains", color: "#475569", dashed: false },
   implements: { label: "implements", color: "#c084fc", dashed: false },
-  inherits: { label: "inherits", color: "#c084fc", dashed: false },
   depends_on: { label: "depends on", color: "#fbbf24", dashed: false },
-  invokes_api: { label: "invokes API", color: "#f87171", dashed: false },
-  reads_config: { label: "reads config", color: "#a78bfa", dashed: false },
-  writes_data: { label: "writes data", color: "#fb923c", dashed: false },
+  exposes_api: { label: "exposes API", color: "#f87171", dashed: false },
+  exposes: { label: "exposes", color: "#fb7185", dashed: false },
   tested_by: { label: "tested by", color: "#84cc16", dashed: false },
+  tests: { label: "tests", color: "#84cc16", dashed: false },
+  affected_by: { label: "affected by", color: "#fb7185", dashed: true },
   protected_by: { label: "protected by", color: "#22d3ee", dashed: false },
-  potentially_affected_by: { label: "affected by", color: "#fb7185", dashed: true },
+  reads_from: { label: "reads from", color: "#a78bfa", dashed: false },
+  writes_to: { label: "writes to", color: "#fb923c", dashed: false },
+  handles: { label: "handles", color: "#f472b6", dashed: false },
+  modifies: { label: "modifies", color: "#fbbf24", dashed: false },
+  introduces: { label: "introduces", color: "#34d399", dashed: false },
+  removes: { label: "removes", color: "#f87171", dashed: false },
 };
 
 export const EVIDENCE_META: Record<EvidenceClass, { label: string; color: string }> = {
   statically_verified: { label: "Statically Verified", color: "#34d399" },
   inferred: { label: "Inferred", color: "#fbbf24" },
-  runtime_observed: { label: "Runtime Observed", color: "#60a5fa" },
   unknown: { label: "Unknown", color: "#64748b" },
 };
