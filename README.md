@@ -31,11 +31,13 @@ When you connect a repository, PRISM:
 1. Creates a **persistent on-disk Git mirror** — one clone, reused forever.
 2. **Indexes every source file** with Tree-sitter, extracting functions, classes, methods, imports, and call relationships.
 3. Stores everything in a **structured database** with commit SHA and index version tracking.
-4. **Auto-syncs every 5 minutes** (configurable) by running a lightweight `git fetch` and checking whether the remote HEAD changed.
-5. When new commits arrive, runs an **incremental re-index** — only changed files are re-parsed; unchanged files reuse existing index entries by content hash.
-6. For each commit, **generates a plain-English explanation** via a local LLM (Qwen2.5-Coder 7B via Ollama) of what changed and why it matters.
-7. Builds an **interactive architecture graph** at module, file, and symbol levels — with dead code detection, security-sensitive flags, and evidence-backed relationship labels.
-8. For pull requests, runs a **full security review** using deterministic policy rules (not AI guesses) to compute one of six review states.
+4. **Discovers every remote branch**, identifies the repository's actual default branch, and keeps the selected branch visible across the product.
+5. **Auto-syncs every 5 minutes** (configurable) by running a lightweight `git fetch` and checking branch heads.
+6. When new commits arrive, runs an **incremental re-index** — only changed files are re-parsed; unchanged files reuse existing index entries by content hash.
+7. Links canonical commits to every branch that contains them and compares branches from their merge base, including multi-parent merges.
+8. Generates **versioned plain-English and technical explanations** with local Ollama when available and a deterministic evidence-backed fallback otherwise.
+9. Builds an **interactive architecture graph** at module, file, and symbol levels — with snapshot identity, evidence classes, impact highlighting, and security-sensitive flags.
+10. For pull requests, runs a **full security review** using deterministic policy rules (not AI guesses) to compute one of six review states.
 
 ---
 
@@ -45,13 +47,13 @@ When you connect a repository, PRISM:
 
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| **Next.js** | 14.2 | React framework with App Router, server-rendered pages |
+| **Next.js** | 14.2.35 | React framework with App Router, server-rendered pages |
 | **TypeScript** | 5.4 | Type-safe frontend code |
 | **Tailwind CSS** | 3.4 | Utility-first styling |
 | **shadcn/ui primitives** | custom | Accessible UI components (Button, Badge, Card, Tabs…) |
 | **React Flow** | 11.11 | Interactive node-graph canvas for the architecture graph |
-| **Dagre** | — | Hierarchical graph layout algorithm (TB/LR direction) |
-| **React Three Fiber** | 8.17 | Three.js wrapper for the pixel-water animated background |
+| **ELK** | 0.12 | Layered compound graph layout with clustered modules |
+| **React Three Fiber** | 8.17 | Three.js wrapper for the animated prism scene |
 | **Three.js** | 0.166 | WebGL rendering of the signature water-grid background |
 | **Lucide React** | 0.395 | Icon library |
 | **SWR** | 2.2 | Data fetching and cache |
@@ -87,7 +89,7 @@ When you connect a repository, PRISM:
 | Application database | SQLite / PostgreSQL | Repositories, commits, index versions, symbols, relationships, findings, review reports, audit events |
 | Git mirrors | On-disk bare Git clones | Full repository objects — never stored in the database |
 | Symbol index | Database tables | FileEntry, Symbol, Relationship records keyed by index version |
-| Commit explanations | Cached on Commit record | LLM-generated explanations cached after first generation |
+| Commit explanations | Commit summary plus append-only ExplanationVersion records | Versioned plain-English and technical explanations with evidence and branch context |
 
 ---
 
@@ -205,7 +207,7 @@ All three are idempotent — calling any of them twice for the same SHA produces
 │                     Next.js Frontend (port 3000)                    │
 │                                                                      │
 │  Landing page → connects repo → onboarding → dashboard             │
-│  Dashboard → Architecture Graph (React Flow + Dagre)                │
+│  Dashboard → Architecture Graph (React Flow + ELK)                  │
 │  Timeline → commits + PRs + LLM explanations + approve button       │
 │  PR Review → executive summary + technical evidence view            │
 └───────────────────────────┬─────────────────────────────────────────┘
@@ -310,8 +312,10 @@ pip install -e ".[dev]"
 cp ../.env.example ../.env
 # Edit .env with your settings
 
-uvicorn prism.main:app --reload --host 127.0.0.1 --port 8000
+.venv\Scripts\python.exe -m uvicorn prism.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+On macOS/Linux, use `.venv/bin/python -m uvicorn ...` instead.
 
 ### Frontend
 
@@ -321,7 +325,31 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open either `http://localhost:3000` or `http://127.0.0.1:3000`. By default, Next.js proxies `/api` and `/health` to the backend on port 8000, so both local hostnames work without CORS configuration.
+
+For a production frontend:
+
+```bash
+npm run build
+npm run start -- --hostname 127.0.0.1 --port 3000
+```
+
+### Verification
+
+```bash
+# Backend
+cd backend
+.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m prism.core.explanation_benchmark
+
+# Frontend
+cd frontend
+npm test
+npx tsc --noEmit
+npm run build
+```
+
+The benchmark creates temporary local Git repositories and does not modify connected repositories or the application database.
 
 ### Ollama (optional)
 
@@ -330,7 +358,7 @@ Open `http://localhost:3000`.
 ollama pull qwen2.5-coder:7b
 ```
 
-Without Ollama, PRISM shows deterministic analysis with a clear "LLM unavailable" note instead of generated explanations.
+Without Ollama, PRISM uses deterministic, evidence-backed explanations and labels the model as unavailable; repository analysis continues normally.
 
 ---
 
@@ -345,7 +373,9 @@ Without Ollama, PRISM shows deterministic analysis with a clear "LLM unavailable
 | `OLLAMA_MODEL` | `qwen2.5-coder:7b` | Model name — configurable, never hardcoded |
 | `BACKEND_HOST` | `127.0.0.1` | Backend bind address |
 | `BACKEND_PORT` | `8000` | Backend port |
-| `FRONTEND_URL` | `http://localhost:3000` | Allowed CORS origin |
+| `FRONTEND_URL` | `http://localhost:3000` | Primary allowed CORS origin; loopback aliases are also accepted |
+| `BACKEND_INTERNAL_URL` | `http://127.0.0.1:8000` | Backend destination for Next.js same-origin rewrites |
+| `NEXT_PUBLIC_API_URL` | *(empty)* | Optional direct browser API origin for split deployments; empty uses the Next.js proxy |
 | `WEBHOOK_SECRET` | `change-me` | HMAC secret for webhook verification |
 | `GITHUB_TOKEN` | *(empty)* | PAT with `pull_requests:write` + `contents:write` for approval/merge |
 | `GITHUB_WEBHOOK_SECRET` | *(empty)* | GitHub-specific webhook HMAC secret |
@@ -364,6 +394,10 @@ To enable GitHub PR approval:
 2. Required scopes: `repo` (or `pull_requests:write` + `contents:write`)
 3. Add `GITHUB_TOKEN=ghp_...` to your `.env`
 
+### Schema upgrades
+
+Backend startup creates missing tables, applies additive columns and indexes, widens legacy Git SHA columns, and backfills explanation versions. Existing repositories, mirrors, branches, commits, explanations, and jobs are retained; there is no separate migration command. Back up `prism.db` and the Git mirror directory before upgrading a populated installation.
+
 ---
 
 ## API endpoints
@@ -376,13 +410,21 @@ To enable GitHub PR approval:
 | `GET` | `/api/repositories` | List all connected repositories |
 | `GET` | `/api/repositories/{id}` | Get repository details |
 | `POST` | `/api/repositories/{id}/sync` | **Immediately check for new commits** |
-| `GET` | `/api/repositories/{id}/overview` | Repository overview (languages, stats, commits) |
+| `GET` | `/api/repositories/{id}/overview` | Branch-scoped repository overview (languages, stats, commits) |
 | `GET` | `/api/repositories/{id}/ingestion-status` | Current indexing job status |
-| `GET` | `/api/repositories/{id}/commits` | List commits with merge flags and PR linkage |
-| `GET` | `/api/repositories/{id}/commits/{sha}/explain` | LLM explanation of a commit |
+| `GET` | `/api/repositories/{id}/branches` | All discovered branches with default/current roles and analysis state |
+| `POST` | `/api/repositories/{id}/branches/select` | Select the current, production, or security-review branch |
+| `GET` | `/api/repositories/{id}/branches/compare` | Merge-base comparison between two branches |
+| `GET` | `/api/repositories/{id}/commits` | Branch-scoped commits with merge flags and PR linkage |
+| `GET` | `/api/repositories/{id}/commits/{sha}` | Canonical commit detail and exact changed-file evidence |
+| `GET` | `/api/repositories/{id}/commits/{sha}/explain` | Generate or retrieve a commit explanation |
+| `GET` | `/api/repositories/{id}/commits/{sha}/explanations` | Append-only explanation version history |
+| `GET` | `/api/repositories/{id}/commits/{sha}/source` | Read source evidence at a specific commit |
+| `GET` | `/api/repositories/{id}/commits/digest` | Plain-English activity digest |
 | `GET` | `/api/repositories/{id}/graph` | Legacy code graph |
-| `GET` | `/api/repositories/{id}/architecture-graph` | Multi-level architecture graph (module/file/symbol) |
-| `GET` | `/api/repositories/{id}/architecture-graph/node/{id}` | Node details with evidence |
+| `GET` | `/api/repositories/{id}/architecture-graph` | Snapshot-aware graph (module/file/symbol) |
+| `GET` | `/api/repositories/{id}/architecture-graph/impact` | Commit impact graph for a selected snapshot |
+| `GET` | `/api/repositories/{id}/architecture-graph/node` | Node details with evidence |
 | `GET` | `/api/repositories/{id}/architecture-graph/search` | Search graph nodes |
 | `GET` | `/api/repositories/{id}/architecture-graph/path` | Trace path between two nodes |
 | `POST` | `/api/repositories/{id}/reviews` | Start a PR review analysis |
@@ -401,7 +443,7 @@ To enable GitHub PR approval:
 
 ### Implemented
 
-- Repository connection with SSRF-protected URL validation
+- Repository connection with SSRF-protected URL validation and credential redaction
 - Persistent Git mirror with incremental `git fetch`
 - **Auto-sync background poller** (every 5 min, configurable)
 - **Manual sync endpoint** (`POST /sync` + Sync button in dashboard)
@@ -409,37 +451,41 @@ To enable GitHub PR approval:
 - Content-hash keyed incremental re-indexing (only changed files re-parsed)
 - Symbol extraction: functions, classes, methods, interfaces, endpoints
 - Import and call relationship extraction with evidence classification
-- Commit history with real stats (additions/deletions), parent SHAs, merge detection
-- PR ↔ commit linkage via merge commit message parsing
-- LLM commit explanations (Qwen2.5-Coder via Ollama) — cached per commit
-- Multi-level architecture graph (module / file / symbol) with dagre layout
-- Dead code detection (orphaned nodes with no incoming or outgoing edges)
-- Security-sensitive node flagging (name-based heuristic)
+- Complete branch discovery with authoritative default/current/production/security roles
+- Canonical commit history linked to every containing branch
+- Merge-base branch comparison, including multi-parent merges
+- Exact parent-diff evidence for incremental analysis
+- Append-only, branch-scoped explanation versions with plain-English and technical views
+- Background explanation pass and activity digest
+- Repeatable offline explanation benchmark with evidence and hallucination guards
+- Snapshot-aware architecture graph (module / file / symbol) with ELK layout
+- Commit impact graph and bounded-coverage indicators
+- Possible-dead-code and security-sensitive indicators with explicit evidence limits
 - Node selection with neighborhood highlighting and dimming
 - Node details panel (Explain / Technical / Evidence tabs)
 - Graph search with debounced lookup
 - Scrollable legend with all node types, edge types, evidence classes
 - PR review with executive summary + technical evidence view
 - Deterministic policy engine (6 review states — never AI-decided)
-- GitHub PR approval via PAT (`POST .../approve`)
-- GitHub PR merge via PAT (`POST .../merge`)
+- GitHub PR approval and merge guarded by the exact reviewed head and persisted findings
 - Coverity and Black Duck adapter interfaces (documented contracts)
 - Webhook signature verification (HMAC-SHA256)
 - Secret redaction in structured logs
 - Audit events for all approval/merge actions
-- 90 automated backend tests passing
+- Durable job queue with atomic claims, leases, retries, and restart recovery
+- Serialized, off-loop Git operations and SQLite concurrency hardening
+- Same-origin frontend API proxy for `localhost` and `127.0.0.1`
+- 255 backend tests and 46 frontend tests passing as of 2026-11-27
 
 ### Not yet supported
 
-- Multi-user authorization and repository isolation
+- Multi-user authorization and tenant-level repository isolation
 - GitLab / Bitbucket webhook support
 - pgvector semantic search (PostgreSQL deployment)
 - Full taint/data-flow analysis
 - Test execution in isolated sandboxes
 - Runtime telemetry integration ("last used" data)
-- Evaluation harness for benchmarking against known-good reviews
 - Retention and data purge policies
-- Commit explanation pre-generation (currently on-demand)
 
 ---
 
@@ -450,7 +496,10 @@ To enable GitHub PR approval:
 - **Scanner integration requires credentials.** Coverity and Black Duck adapters define the contract but need actual API credentials to fetch findings.
 - **Static analysis limitations.** Call graphs are limited to statically detectable calls. Runtime behavior cannot be confirmed without execution or telemetry.
 - **Auto-sync is polling, not real-time.** The default 5-minute interval means there's up to a 5-minute lag between a push and PRISM indexing it. Use GitHub webhooks for near-real-time updates.
-- **Private source code stays local.** No repository content is sent to external services. The LLM runs on-premise via Ollama.
+- **Large branch sets take time to analyze.** Every discovered branch remains visible, while selected/default/production/security work is prioritized. A pending label means analysis is queued or incomplete, not that the branch is hidden.
+- **Partial snapshots are labeled.** Parser failures can leave a usable `PARTIAL` snapshot; coverage, unsupported files, and truncation are reported instead of being presented as complete.
+- **Local LLM is optional.** When Ollama is unavailable, deterministic explanations remain available but are less nuanced. No repository content is sent to an external LLM.
+- **SQLite is single-host storage.** The included configuration is intended for local or single-node use; use PostgreSQL and an authenticating reverse proxy for multi-user deployment.
 
 ---
 
@@ -460,6 +509,7 @@ To enable GitHub PR approval:
 - Webhook signatures verified with HMAC-SHA256
 - No arbitrary shell execution from LLM output
 - All MCP tools are read-only and enforce repository/commit scope
+- Git transport and ref names are validated; inherited command-scope Git configuration is stripped
 - Secrets redacted from all log output
 - `GITHUB_TOKEN` stored in environment, never in prompts or responses
 - Audit events logged for all PR approval and merge actions

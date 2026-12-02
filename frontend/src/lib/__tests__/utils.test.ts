@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   cn,
+  formatBytes,
   formatDate,
   formatDateTime,
   shortSha,
@@ -36,6 +37,21 @@ describe("formatDate", () => {
 
   it("returns dash for empty string", () => {
     expect(formatDate("")).toBe("—");
+  });
+});
+
+describe("formatBytes", () => {
+  it("formats byte counts at useful storage scales", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.50 KB");
+    expect(formatBytes(10 * 1024 * 1024)).toBe("10.0 MB");
+    expect(formatBytes(1.5 * 1024 * 1024 * 1024)).toBe("1.50 GB");
+  });
+
+  it("returns a dash when a measurement is not ready", () => {
+    expect(formatBytes(null)).toBe("—");
+    expect(formatBytes(undefined)).toBe("—");
   });
 });
 

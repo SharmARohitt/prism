@@ -10,6 +10,8 @@ build/
 venv/
 env/
 *.db
+*.db-shm
+*.db-wal
 test_prism.db
 .pytest_cache/
 
