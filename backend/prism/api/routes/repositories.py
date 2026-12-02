@@ -5,14 +5,24 @@ Endpoints for connecting, ingesting, and querying repository intelligence.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from prism.core.git_mirror import GitMirror
+from prism.core.branch_context import resolve_branch
+from prism.core.explanation import deterministic_detail
+from prism.core.explainer import (
+    DETERMINISTIC_STAMP,
+    CommitFacts,
+    categorise,
+    touches_security,
+)
+from prism.core.git_mirror import GitMirror, safe_repo_url
 from prism.core.indexer import CodeIndexer, detect_language
 from prism.core.security import validate_repo_url
 from prism.database import get_db
@@ -24,8 +34,12 @@ from prism.models import (
     FileEntry,
     IndexStatus,
     IndexVersion,
+    JobStatus,
+    JobType,
+    Relationship,
     Repository,
     Symbol,
+    branch_commits,
 )
 from prism.schemas import (
     CodeGraphResponse,
@@ -40,12 +54,232 @@ from prism.schemas import (
     RepositoryListResponse,
     RepositoryOverviewResponse,
     RepositoryResponse,
+    RepositoryStorageResponse,
     ReviewRequest,
 )
 from prism.worker.tasks import create_and_enqueue_job, get_job_queue
 
 logger = get_logger("prism.api.repositories")
 router = APIRouter(prefix="/api/repositories", tags=["repositories"])
+
+
+# ── Repository Inspect (branch discovery) ──────────────────────────────────
+
+
+@router.get("/inspect")
+async def inspect_repository_url(
+    url: str = Query(..., description="GitHub repository URL to inspect"),
+):
+    """
+    Analyse a repository URL before connecting — no cloning required.
+
+    Returns:
+    - Repository metadata (name, description, stars, language)
+    - Full list of branches with their last-commit SHA and date
+    - Default branch highlighted
+    - Provider and full_name parsed from the URL
+    - Whether the repo is public (private repos require a GITHUB_TOKEN)
+
+    Works for public GitHub repos without authentication.
+    For private repos or GitLab, falls back to returning just the parsed URL info.
+    """
+    from prism.core.security import validate_repo_url
+    import httpx
+
+    # Validate URL first
+    validation = validate_repo_url(url)
+    if not validation.is_valid:
+        raise HTTPException(status_code=400, detail=validation.error)
+
+    provider = validation.provider
+    full_name = validation.full_name
+    result: dict = {
+        "url": url,
+        "provider": provider,
+        "full_name": full_name,
+        "name": full_name.split("/")[-1] if "/" in full_name else full_name,
+        "description": None,
+        "default_branch": "main",
+        "branches": [],
+        "stars": None,
+        "language": None,
+        "is_public": True,
+        "already_connected": False,
+        "connected_repo_id": None,
+        "fetch_error": None,
+    }
+
+    # For GitHub repos, use the GitHub REST API to fetch branch list
+    if provider == "github" and "/" in full_name:
+        from prism.config import get_settings as _get_settings
+        settings_obj = _get_settings()
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if settings_obj.github_token:
+            headers["Authorization"] = f"Bearer {settings_obj.github_token}"
+
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                # Fetch repo metadata
+                meta_resp = await client.get(
+                    f"https://api.github.com/repos/{full_name}",
+                    headers=headers,
+                )
+                if meta_resp.status_code == 200:
+                    meta = meta_resp.json()
+                    result["description"] = meta.get("description")
+                    result["default_branch"] = meta.get("default_branch", "main")
+                    result["stars"] = meta.get("stargazers_count")
+                    result["language"] = meta.get("language")
+                    result["is_public"] = not meta.get("private", False)
+                elif meta_resp.status_code == 404:
+                    result["fetch_error"] = "Repository not found or is private. Add GITHUB_TOKEN to .env to access private repos."
+                    return result
+                elif meta_resp.status_code == 403:
+                    result["fetch_error"] = "GitHub API rate limit hit. Add GITHUB_TOKEN to .env for a higher rate limit."
+                else:
+                    result["fetch_error"] = f"GitHub returned {meta_resp.status_code}"
+
+                # Fetch branches (paginate up to 100)
+                branches_resp = await client.get(
+                    f"https://api.github.com/repos/{full_name}/branches",
+                    headers=headers,
+                    params={"per_page": 100},
+                )
+                if branches_resp.status_code == 200:
+                    raw_branches = branches_resp.json()
+                    default_br = result["default_branch"]
+                    branches = []
+                    for b in raw_branches:
+                        br_name = b.get("name", "")
+                        branches.append({
+                            "name": br_name,
+                            "sha": b.get("commit", {}).get("sha", "")[:12],
+                            "is_default": br_name == default_br,
+                            "protected": b.get("protected", False),
+                        })
+                    # Sort: default branch first, then alphabetically
+                    branches.sort(key=lambda x: (not x["is_default"], x["name"].lower()))
+                    result["branches"] = branches
+
+        except Exception as e:
+            result["fetch_error"] = f"Could not reach GitHub API: {e}"
+
+    # Check if already connected
+    # We import here to avoid circular imports at module level
+    try:
+        from prism.database import get_session
+        from prism.models import Repository as RepoModel
+        from sqlalchemy import select as sa_select
+        async with get_session() as session:
+            existing = await session.execute(
+                sa_select(RepoModel).where(RepoModel.url == url)
+            )
+            existing_repo = existing.scalar_one_or_none()
+            if existing_repo:
+                result["already_connected"] = True
+                result["connected_repo_id"] = existing_repo.id
+    except Exception:
+        pass
+
+    # For non-GitHub or fallback, still return useful parsed info
+    if not result["branches"]:
+        result["branches"] = [
+            {"name": result["default_branch"], "sha": "", "is_default": True, "protected": False}
+        ]
+
+    return result
+
+
+def _explanation_fields(commit: Commit) -> dict:
+    """The summary and point-by-point breakdown to show for a commit.
+
+    Text written by an older wording is replaced on the way out — the reader
+    should never see jargon a template fix has already removed. The background
+    pass persists the rewrite; this keeps the screens honest until it runs.
+    """
+    facts = CommitFacts.from_commit(commit)
+    if facts.current_explanation:
+        detail = commit.explanation_detail
+        if not isinstance(detail, dict):
+            detail = deterministic_detail(facts).model_dump()
+        return {
+            "explanation": facts.current_explanation,
+            "explanation_model": commit.explanation_model,
+            "explanation_detail": detail,
+        }
+    fallback = deterministic_detail(facts)
+    return {
+        "explanation": fallback.summary,
+        "explanation_model": DETERMINISTIC_STAMP,
+        "explanation_detail": fallback.model_dump(),
+    }
+
+
+def _storage_fields(
+    repo: Repository,
+    selected_branch: Branch,
+    snapshot_sha: str | None,
+    index_version: IndexVersion | None,
+) -> RepositoryStorageResponse:
+    source_matches = bool(
+        snapshot_sha
+        and index_version
+        and index_version.commit_sha == snapshot_sha
+        and index_version.source_size_bytes is not None
+    )
+    source_bytes = index_version.source_size_bytes if source_matches else None
+    mirror_ready = repo.mirror_size_bytes is not None
+    if source_bytes is not None and mirror_ready:
+        status = "ready" if snapshot_sha == selected_branch.head_commit_sha else "stale"
+    else:
+        status = "preparing"
+    return RepositoryStorageResponse(
+        status=status,
+        snapshot_sha=snapshot_sha,
+        source_bytes=source_bytes,
+        source_file_count=index_version.source_file_count if source_matches else None,
+        source_measured_at=index_version.source_size_measured_at if source_matches else None,
+        mirror_bytes=repo.mirror_size_bytes,
+        mirror_measured_at=repo.mirror_size_measured_at,
+    )
+
+
+def _frequently_changed(
+    commits: list[Commit],
+    relationships: list[tuple[str | None, str | None]],
+) -> list[dict]:
+    file_changes: dict[str, dict] = {}
+    for commit in commits:
+        for path in commit.files_changed or []:
+            file_changes.setdefault(path, {"count": 0, "last_modified": None})["count"] += 1
+            timestamp = commit.committed_at
+            if timestamp and (
+                file_changes[path]["last_modified"] is None
+                or timestamp > file_changes[path]["last_modified"]
+            ):
+                file_changes[path]["last_modified"] = timestamp
+
+    frequent = sorted(file_changes.items(), key=lambda item: item[1]["count"], reverse=True)[:15]
+    reference_counts = {path: 0 for path, _ in frequent}
+    for source_path, target_path in relationships:
+        for path in (source_path, target_path):
+            if path in reference_counts:
+                reference_counts[path] += 1
+                break
+
+    return [
+        {
+            "file_path": path,
+            "change_count": data["count"],
+            "last_modified": data["last_modified"],
+            "reference_count": reference_counts[path],
+            "status": "active" if reference_counts[path] else "insufficient_evidence",
+        }
+        for path, data in frequent
+    ]
 
 
 # ── Manual sync ─────────────────────────────────────────────
@@ -65,7 +299,12 @@ async def trigger_sync(repo_id: str, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Repository not found")
 
     scheduler = get_sync_scheduler()
-    await scheduler._check_repository({"id": repo_id, "url": repo.url, "full_name": repo.full_name})
+    result = await scheduler._check_repository({
+        "id": repo_id,
+        "url": repo.url,
+        "full_name": repo.full_name,
+        "mirror_path": repo.mirror_path,
+    })
 
     # Return the latest known head SHA
     from prism.models import Branch
@@ -78,6 +317,7 @@ async def trigger_sync(repo_id: str, db: AsyncSession = Depends(get_db)):
         "repository_id": repo_id,
         "head_sha": branch.head_commit_sha if branch else None,
         "last_synced_at": branch.last_synced_at.isoformat() if branch and branch.last_synced_at else None,
+        "sync": result,
     }
 
 
@@ -86,22 +326,38 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
     """Connect a new repository. Validates URL, creates mirror, starts ingestion.
     If already connected, returns the existing repo and re-triggers ingestion if needed.
     """
-    # Validate URL with SSRF protection
-    validation = validate_repo_url(req.url)
+    raw_url = req.url.strip()
+    validation = await asyncio.to_thread(validate_repo_url, raw_url)
     if not validation.is_valid:
         raise HTTPException(status_code=400, detail=validation.error)
+    repo_url = safe_repo_url(raw_url)
 
     # Check if already connected
     existing = await db.execute(
-        select(Repository).where(Repository.url == req.url)
+        select(Repository).where(Repository.url == repo_url)
     )
     existing_repo = existing.scalar_one_or_none()
     if existing_repo:
-        # Re-trigger ingestion if previous job failed, is stale, or never persisted data
-        from prism.models import AnalysisJob, FileEntry, JobStatus
+        # Re-trigger ingestion if the previous attempt failed or never persisted
+        # data. A job that is already queued or running is left alone, so
+        # clicking "Connect" twice cannot run two ingests over the same mirror.
+        ingestion_types = [JobType.INITIAL_INGESTION, JobType.INCREMENTAL_INDEX]
+        active_job = await db.execute(
+            select(AnalysisJob.id).where(
+                AnalysisJob.repository_id == existing_repo.id,
+                AnalysisJob.job_type.in_(ingestion_types),
+                AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            )
+        )
+        if active_job.scalar_one_or_none():
+            return RepositoryResponse.model_validate(existing_repo)
+
         job_result = await db.execute(
             select(AnalysisJob)
-            .where(AnalysisJob.repository_id == existing_repo.id)
+            .where(
+                AnalysisJob.repository_id == existing_repo.id,
+                AnalysisJob.job_type.in_(ingestion_types),
+            )
             .order_by(AnalysisJob.created_at.desc())
             .limit(1)
         )
@@ -124,40 +380,28 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
 
         needs_retry = (
             last_job is None
-            or last_job.status in (JobStatus.FAILED, JobStatus.QUEUED)
+            or last_job.status == JobStatus.FAILED
             or (last_iv is not None and last_iv.status == IndexStatus.COMPLETED and not has_file_entries)
         )
         if needs_retry:
             await create_and_enqueue_job(
                 repository_id=existing_repo.id,
-                job_type="initial_ingestion",
+                job_type=JobType.INITIAL_INGESTION,
             )
         return RepositoryResponse.model_validate(existing_repo)
 
-    # Determine provider
     provider = req.provider or validation.provider
-    branch = req.branch or "main"
-
-    # Create repository record
     repo = Repository(
-        url=req.url,
+        url=repo_url,
         provider=provider,
         full_name=validation.full_name,
-        default_branch=branch,
+        default_branch=req.branch or "",
+        selected_branch=req.branch,
         description=req.description,
     )
     db.add(repo)
     await db.commit()
     await db.refresh(repo)
-
-    # Create default branch record
-    db_branch = Branch(
-        repository_id=repo.id,
-        name=branch,
-        is_default=True,
-    )
-    db.add(db_branch)
-    await db.commit()
 
     # Start initial ingestion job
     job_id = await create_and_enqueue_job(
@@ -165,7 +409,7 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
         job_type="initial_ingestion",
     )
 
-    logger.info("repository_connected", repo_id=repo.id, url=req.url)
+    logger.info("repository_connected", repo_id=repo.id, url=repo_url)
 
     return RepositoryResponse.model_validate(repo)
 
@@ -203,31 +447,55 @@ async def get_repository(repo_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{repo_id}/overview", response_model=RepositoryOverviewResponse)
-async def get_repository_overview(repo_id: str, db: AsyncSession = Depends(get_db)):
-    """Get a full repository overview: languages, symbols, graph data, recent commits."""
+async def get_repository_overview(
+    repo_id: str,
+    branch: str | None = Query(None, max_length=255),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return one branch's snapshot and history without mixing repository state."""
     result = await db.execute(select(Repository).where(Repository.id == repo_id))
     repo = result.scalar_one_or_none()
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    try:
+        _, selected_branch = await resolve_branch(db, repo_id, branch)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # Get latest completed index version
-    iv_result = await db.execute(
-        select(IndexVersion)
-        .where(IndexVersion.repository_id == repo_id)
-        .where(IndexVersion.status == IndexStatus.COMPLETED)
-        .order_by(IndexVersion.created_at.desc())
-        .limit(1)
-    )
-    index_version = iv_result.scalar_one_or_none()
+    snapshot_sha = selected_branch.analyzed_commit_sha or selected_branch.head_commit_sha
+    index_version = None
+    if snapshot_sha:
+        index_version = (
+            await db.execute(
+                select(IndexVersion)
+                .where(
+                    IndexVersion.repository_id == repo_id,
+                    IndexVersion.commit_sha == snapshot_sha,
+                    IndexVersion.status.in_([IndexStatus.COMPLETED, IndexStatus.PARTIAL]),
+                )
+                .order_by(IndexVersion.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
 
-    # Get commits
-    commits_result = await db.execute(
+    commits_query = (
         select(Commit)
-        .where(Commit.repository_id == repo_id)
-        .order_by(Commit.committed_at.desc().nulls_last())
-        .limit(10)
+        .join(branch_commits, branch_commits.c.commit_id == Commit.id)
+        .where(branch_commits.c.branch_id == selected_branch.id)
     )
-    commits = commits_result.scalars().all()
+    if snapshot_sha:
+        # Git timestamps can tie within one second. Keep the selected branch's
+        # exact analyzed head first instead of letting an arbitrary SHA tie-break.
+        commits_query = commits_query.order_by(
+            case((Commit.sha == snapshot_sha, 0), else_=1),
+            Commit.committed_at.desc().nulls_last(),
+            Commit.sha.desc(),
+        )
+    else:
+        commits_query = commits_query.order_by(
+            Commit.committed_at.desc().nulls_last(), Commit.sha.desc()
+        )
+    commits = (await db.execute(commits_query.limit(10))).scalars().all()
 
     # Get file entries for language stats
     languages: dict[str, dict] = {}
@@ -237,70 +505,49 @@ async def get_repository_overview(repo_id: str, db: AsyncSession = Depends(get_d
     total_relationships = 0
 
     if index_version:
-        # Load all FileEntry records once and build a lookup map
         files_result = await db.execute(
-            select(FileEntry).where(FileEntry.index_version_id == index_version.id)
+            select(FileEntry.id, FileEntry.language).where(
+                FileEntry.index_version_id == index_version.id
+            )
         )
-        files = files_result.scalars().all()
+        files = files_result.all()
         total_files = len(files)
 
-        # Build file_entry_id → language map to avoid N+1 queries
         file_lang_map: dict[str, str | None] = {}
-        for fe in files:
-            file_lang_map[fe.id] = fe.language
-            if fe.language:
-                if fe.language not in languages:
-                    languages[fe.language] = {"files": 0, "symbols": 0}
-                languages[fe.language]["files"] += 1
+        for file_id, language in files:
+            file_lang_map[file_id] = language
+            if language:
+                if language not in languages:
+                    languages[language] = {"files": 0, "symbols": 0}
+                languages[language]["files"] += 1
 
-        # Load all symbols once and count per language using the map
         syms_result = await db.execute(
-            select(Symbol).where(Symbol.index_version_id == index_version.id)
+            select(Symbol.file_entry_id).where(Symbol.index_version_id == index_version.id)
         )
-        symbols = syms_result.scalars().all()
+        symbols = syms_result.all()
         total_symbols = len(symbols)
 
-        for sym in symbols:
-            lang = file_lang_map.get(sym.file_entry_id)
+        for (file_entry_id,) in symbols:
+            lang = file_lang_map.get(file_entry_id)
             if lang:
                 if lang not in languages:
                     languages[lang] = {"files": 0, "symbols": 0}
                 languages[lang]["symbols"] += 1
 
-        # Count relationships
-        from prism.models import Relationship as RelModel
-        rel_count_result = await db.execute(
-            select(RelModel).where(RelModel.index_version_id == index_version.id)
+        relationship_result = await db.execute(
+            select(Relationship.source_file_path, Relationship.target_file_path).where(
+                Relationship.index_version_id == index_version.id
+            )
         )
-        total_relationships = len(rel_count_result.scalars().all())
+        relationships = [
+            (source_path, target_path)
+            for source_path, target_path in relationship_result.all()
+        ]
+        total_relationships = len(relationships)
 
-        # Build file change frequency from commit history
-        file_changes: dict[str, dict] = {}
-        for commit in commits:
-            for fpath in (commit.files_changed or []):
-                if fpath not in file_changes:
-                    file_changes[fpath] = {"count": 0, "last_modified": None}
-                file_changes[fpath]["count"] += 1
-                ts = commit.committed_at
-                if ts and (file_changes[fpath]["last_modified"] is None or ts > file_changes[fpath]["last_modified"]):
-                    file_changes[fpath]["last_modified"] = ts
-
-        # Get reference counts from symbols
-        for fpath, data in sorted(file_changes.items(), key=lambda x: x[1]["count"], reverse=True)[:15]:
-            ref_count = sum(1 for s in symbols if s.name and fpath.split("/")[-1].split(".")[0] in (s.name or ""))
-            status = "insufficient_evidence"
-            if ref_count == 0 and data["count"] < 2:
-                status = "possibly_unused"
-            elif ref_count > 0:
-                status = "active"
-
-            freq_data.append({
-                "file_path": fpath,
-                "change_count": data["count"],
-                "last_modified": data["last_modified"],
-                "reference_count": ref_count,
-                "status": status,
-            })
+        freq_data = await asyncio.to_thread(
+            _frequently_changed, commits, relationships
+        )
 
     # Build language stats
     total_files_for_pct = sum(d["files"] for d in languages.values()) or 1
@@ -314,10 +561,22 @@ async def get_repository_overview(repo_id: str, db: AsyncSession = Depends(get_d
         for lang, d in sorted(languages.items(), key=lambda x: x[1]["files"], reverse=True)
     ]
 
+    analysis_current = bool(
+        selected_branch.head_commit_sha
+        and selected_branch.analyzed_commit_sha == selected_branch.head_commit_sha
+        and index_version
+        and index_version.commit_sha == selected_branch.head_commit_sha
+        and selected_branch.sync_status.value == "synced"
+    )
+
     return RepositoryOverviewResponse(
         repository=RepositoryResponse.model_validate(repo),
         commit_sha=index_version.commit_sha if index_version else None,
         default_branch=repo.default_branch,
+        selected_branch=selected_branch.name,
+        branch_head_commit_sha=selected_branch.head_commit_sha,
+        analysis_current=analysis_current,
+        storage=_storage_fields(repo, selected_branch, snapshot_sha, index_version),
         languages=lang_stats,
         total_files=total_files,
         total_symbols=total_symbols,
@@ -326,9 +585,12 @@ async def get_repository_overview(repo_id: str, db: AsyncSession = Depends(get_d
         recent_commits=[
             {
                 "sha": c.sha[:12],
+                "full_sha": c.sha,
                 "message": c.message[:100],
                 "author": c.author_name,
                 "committed_at": c.committed_at.isoformat() if c.committed_at else None,
+                **_explanation_fields(c),
+                "category": categorise(CommitFacts.from_commit(c)),
             }
             for c in commits
         ],
@@ -339,14 +601,23 @@ async def get_repository_overview(repo_id: str, db: AsyncSession = Depends(get_d
 
 # ── Ingestion status ────────────────────────────────────────
 
+INGESTION_JOB_TYPES = (JobType.INITIAL_INGESTION, JobType.INCREMENTAL_INDEX)
+
 
 @router.get("/{repo_id}/ingestion-status", response_model=IngestionStatusResponse)
 async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db)):
-    """Get the current ingestion job status for a repository."""
-    # Get latest job
+    """Get the current ingestion job status for a repository.
+
+    Only ingestion jobs count here. A queued plain-English pass must not make
+    the onboarding screen report "queued" after the repository is already
+    indexed and ready.
+    """
     job_result = await db.execute(
         select(AnalysisJob)
-        .where(AnalysisJob.repository_id == repo_id)
+        .where(
+            AnalysisJob.repository_id == repo_id,
+            AnalysisJob.job_type.in_(INGESTION_JOB_TYPES),
+        )
         .order_by(AnalysisJob.created_at.desc())
         .limit(1)
     )
@@ -364,14 +635,33 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
     if not job and not index_version:
         raise HTTPException(status_code=404, detail="No ingestion job found for this repository.")
 
+    status = job.status.value if job else (index_version.status.value if index_version else "unknown")
+    stage = (
+        str(job.result_data.get("stage"))
+        if job and isinstance(job.result_data, dict) and job.result_data.get("stage")
+        else None
+    )
+    if status == JobStatus.QUEUED.value:
+        current_step = None
+    elif status == JobStatus.COMPLETED.value:
+        current_step = "completed"
+    elif stage:
+        current_step = stage
+    elif index_version and index_version.status == IndexStatus.IN_PROGRESS:
+        current_step = "indexing"
+    elif job and job.status == JobStatus.RUNNING:
+        current_step = "starting"
+    else:
+        current_step = None
+
     return IngestionStatusResponse(
         repository_id=repo_id,
         job_id=job.id if job else "",
         job_type=job.job_type.value if job else "initial_ingestion",
-        status=job.status.value if job else (index_version.status.value if index_version else "unknown"),
+        status=status,
         progress=job.progress if job else (100.0 if index_version and index_version.status == IndexStatus.COMPLETED else 0.0),
         commit_sha=index_version.commit_sha if index_version else None,
-        current_step="indexing" if index_version and index_version.status == IndexStatus.IN_PROGRESS else None,
+        current_step=current_step,
         languages_detected=index_version.languages if index_version else {},
         files_indexed=index_version.files_indexed if index_version else 0,
         symbols_indexed=index_version.symbols_indexed if index_version else 0,
@@ -381,80 +671,35 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
     )
 
 
+@router.post("/{repo_id}/ingestion/retry", status_code=202)
+async def retry_ingestion(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Queue ingestion again after a failure. No-op while one is already active."""
+    repo = (
+        await db.execute(select(Repository).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    active_id = (
+        await db.execute(
+            select(AnalysisJob.id).where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type.in_(INGESTION_JOB_TYPES),
+                AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            )
+        )
+    ).scalar_one_or_none()
+
+    job_id = active_id or await create_and_enqueue_job(
+        repository_id=repo_id,
+        job_type=JobType.INITIAL_INGESTION,
+    )
+    return {"scheduled": active_id is None, "job_id": job_id}
+
+
 # ── Commits ─────────────────────────────────────────────────
 
 
-@router.get("/{repo_id}/commits")
-async def list_commits(
-    repo_id: str,
-    limit: int = Query(50, ge=1, le=200),
-    db: AsyncSession = Depends(get_db),
-):
-    """List recent commits with merge flags and PR linkage."""
-    result = await db.execute(
-        select(Commit)
-        .where(Commit.repository_id == repo_id)
-        .order_by(Commit.committed_at.desc().nulls_last())
-        .limit(limit)
-    )
-    commits = result.scalars().all()
-
-    # Build sha → PR map for merge commits
-    from prism.models import PullRequest as PR
-    pr_by_merge_sha: dict[str, dict] = {}
-    pr_by_head_sha: dict[str, dict] = {}
-    pr_result = await db.execute(
-        select(PR).where(PR.repository_id == repo_id)
-    )
-    for pr in pr_result.scalars().all():
-        row = {
-            "id": pr.id,
-            "pr_number": pr.pr_number,
-            "title": pr.title,
-            "state": pr.state,
-            "review_state": pr.review_state,
-            "html_url": f"https://github.com/{pr.head_branch}",  # placeholder
-        }
-        if pr.merge_commit_sha:
-            pr_by_merge_sha[pr.merge_commit_sha] = row
-        if pr.head_sha:
-            pr_by_head_sha[pr.head_sha] = row
-
-    commit_list = []
-    for c in commits:
-        # Detect PR linkage via merge_commit_sha or head_sha
-        linked_pr = pr_by_merge_sha.get(c.sha) or pr_by_head_sha.get(c.sha)
-
-        # Extract PR number from merge commit message if not already linked
-        extracted_pr_num = None
-        if not linked_pr and c.is_merge:
-            import re
-            m = re.search(r"Merge pull request #(\d+)", c.message)
-            if not m:
-                m = re.search(r"\(#(\d+)\)\s*$", c.message.split("\n")[0])
-            if m:
-                extracted_pr_num = int(m.group(1))
-
-        commit_list.append({
-            "id": c.id,
-            "sha": c.sha,
-            "short_sha": c.sha[:12],
-            "message": c.message,
-            "message_headline": c.message.split("\n")[0][:120],
-            "author_name": c.author_name,
-            "author_email": c.author_email,
-            "committed_at": c.committed_at.isoformat() if c.committed_at else None,
-            "stats_additions": c.stats_additions,
-            "stats_deletions": c.stats_deletions,
-            "files_changed": c.files_changed,
-            "files_changed_count": len(c.files_changed) if isinstance(c.files_changed, list) else 0,
-            "parent_shas": c.parent_shas or [],
-            "is_merge": c.is_merge,
-            "linked_pr": linked_pr,
-            "extracted_pr_number": extracted_pr_num,
-        })
-
-    return {"commits": commit_list, "total": len(commit_list)}
 
 
 # ── Code graph ──────────────────────────────────────────────
@@ -554,6 +799,11 @@ async def start_review(
     repo = result.scalar_one_or_none()
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    if req.pr_number is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A pull request number is required so the review can be persisted atomically.",
+        )
 
     # Create or get pull request record
     pr = None
@@ -574,8 +824,8 @@ async def start_review(
                 author=req.pr_author,
                 base_sha=req.base_sha,
                 head_sha=req.head_sha,
-                base_branch="",
-                head_branch="",
+                base_branch=req.base_branch or "",
+                head_branch=req.head_branch or "",
                 body=req.pr_body,
             )
             db.add(pr)
@@ -585,6 +835,10 @@ async def start_review(
             pr.title = req.pr_title or pr.title
             pr.base_sha = req.base_sha
             pr.head_sha = req.head_sha
+            if req.base_branch:
+                pr.base_branch = req.base_branch
+            if req.head_branch:
+                pr.head_branch = req.head_branch
             await db.commit()
 
     pr_info = {
@@ -592,6 +846,8 @@ async def start_review(
         "pr_title": req.pr_title,
         "pr_author": req.pr_author,
         "pr_body": req.pr_body,
+        "base_branch": pr.base_branch if pr else "",
+        "head_branch": pr.head_branch if pr else "",
     }
 
     job_id = await create_and_enqueue_job(
@@ -601,13 +857,14 @@ async def start_review(
         base_sha=req.base_sha,
         head_sha=req.head_sha,
         pr_info=pr_info,
+        branch_name=req.head_branch or (pr.head_branch if pr else None),
     )
 
     return {
         "job_id": job_id,
         "pr_id": pr.id if pr else None,
         "status": "queued",
-        "message": "Review analysis started. Poll the job endpoint for status.",
+        "message": "Review analysis started. Poll the review report endpoint for the persisted result.",
     }
 
 
@@ -728,6 +985,68 @@ async def list_pull_requests(repo_id: str, db: AsyncSession = Depends(get_db)):
 # ── Approve PR ──────────────────────────────────────────────
 
 
+async def _verified_live_pr(db, repo, pr, report, gh):
+    live = await gh.get_pr(repo.full_name, pr.pr_number)
+    if not live:
+        raise HTTPException(status_code=422, detail="Unable to verify the current pull request on GitHub.")
+    pr.title = live.title
+    pr.base_sha = live.base_sha
+    pr.head_sha = live.head_sha
+    pr.base_branch = live.base_branch
+    pr.head_branch = live.head_branch
+    pr.state = "merged" if live.merged else live.state
+    if live.merged or live.state != "open":
+        await db.commit()
+        raise HTTPException(status_code=409, detail="Pull request is not open on GitHub.")
+    if live.draft:
+        await db.commit()
+        raise HTTPException(status_code=409, detail="Draft pull requests cannot be approved or merged.")
+    if report.is_stale or live.head_sha.lower() != report.commit_sha.lower() or live.base_sha.lower() != report.base_sha.lower():
+        report.is_stale = True
+        await db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail="The PR changed after this analysis. Run a new PRISM review for the current head and base commits.",
+        )
+    await db.commit()
+    return live
+
+
+async def _require_persisted_findings(db, report, action: str) -> None:
+    """Reject legacy reports whose findings were described but never stored."""
+    technical = report.technical_evidence if isinstance(report.technical_evidence, dict) else {}
+    expected = technical.get("findings_count")
+    if expected is None:
+        # Reports created before the count marker remain compatible. New reports
+        # always carry the marker and are checked against their durable rows.
+        return
+    try:
+        expected = int(expected)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="The stored review has invalid finding metadata; run a new PRISM review.",
+        ) from exc
+    if expected < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="The stored review has invalid finding metadata; run a new PRISM review.",
+        )
+    from prism.models import Finding
+
+    actual = await db.execute(
+        select(func.count(Finding.id)).where(Finding.review_report_id == report.id)
+    )
+    if actual.scalar_one() != expected:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Cannot {action}: the review's findings were not fully persisted. "
+                "Run a new PRISM review before approving or merging."
+            ),
+        )
+
+
 @router.post("/{repo_id}/pull-requests/{pr_id}/approve")
 async def approve_pull_request(
     repo_id: str,
@@ -770,6 +1089,8 @@ async def approve_pull_request(
             detail="No PRISM analysis exists for this PR. Run a security review first.",
         )
 
+    await _require_persisted_findings(db, report, "approve")
+
     # Block if there are any blocking findings
     blocking = await db.execute(
         select(Finding).where(
@@ -783,13 +1104,11 @@ async def approve_pull_request(
             detail="Cannot approve: blocking security findings exist. Resolve them first.",
         )
 
-    # Only approve when policy clears it
-    allowed_states = {"ready_for_policy_review", "review_required"}
-    if report.review_state.value not in allowed_states:
+    if report.review_state.value != "ready_for_policy_review":
         raise HTTPException(
             status_code=422,
             detail=f"Cannot approve: PR review state is '{report.review_state.value}'. "
-                   f"Only {allowed_states} are eligible for approval.",
+                   "Only 'ready_for_policy_review' is eligible.",
         )
 
     from prism.integrations.github_api import get_github_client
@@ -801,6 +1120,7 @@ async def approve_pull_request(
             detail="GITHUB_TOKEN is not configured. Add it to your .env file to enable PR approvals.",
         )
 
+    await _verified_live_pr(db, repo, pr, report, gh)
     approval_body = (
         f"**PRISM Security Review — {report.review_state.value.upper().replace('_', ' ')}**\n\n"
         f"{report.recommended_action or 'Analysis complete.'}\n\n"
@@ -808,7 +1128,12 @@ async def approve_pull_request(
         f"Model: `{report.llm_model or 'fallback'}`."
     )
 
-    result = await gh.approve_pr(repo.full_name, pr.pr_number, body=approval_body)
+    result = await gh.approve_pr(
+        repo.full_name,
+        pr.pr_number,
+        body=approval_body,
+        commit_id=report.commit_sha,
+    )
 
     if result.success:
         # Update local review_state on PR record
@@ -839,7 +1164,7 @@ async def approve_pull_request(
 async def merge_pull_request(
     repo_id: str,
     pr_id: str,
-    merge_method: str = "squash",
+    merge_method: Literal["merge", "squash", "rebase"] = "squash",
     db: AsyncSession = Depends(get_db),
 ):
     """Merge a PR via GitHub API.
@@ -875,6 +1200,8 @@ async def merge_pull_request(
     if not report:
         raise HTTPException(status_code=422, detail="Run a PRISM security review first.")
 
+    await _require_persisted_findings(db, report, "merge")
+
     blocking = await db.execute(
         select(Finding).where(
             Finding.review_report_id == report.id,
@@ -896,12 +1223,19 @@ async def merge_pull_request(
     if not gh.is_configured:
         raise HTTPException(status_code=422, detail="GITHUB_TOKEN not configured.")
 
+    live = await _verified_live_pr(db, repo, pr, report, gh)
+    if live.mergeable is False:
+        raise HTTPException(status_code=409, detail="GitHub reports that this pull request is not mergeable.")
+    if live.review_state == "CHANGES_REQUESTED":
+        raise HTTPException(status_code=409, detail="GitHub has requested changes on this pull request.")
+
     result = await gh.merge_pr(
         repo.full_name,
         pr.pr_number,
         commit_title=f"[PRISM] {pr.title}",
         commit_message=f"Merged after PRISM security review. Analysis: {report.review_state.value}.",
         merge_method=merge_method,
+        expected_head_sha=report.commit_sha,
     )
 
     if result.success:
@@ -941,6 +1275,23 @@ def _parse_gh_dt(s: str | None):
 # ── Get review report ───────────────────────────────────────
 
 
+def _evidence_ref_dict(evidence) -> dict:
+    line_range = []
+    if evidence.line_start is not None:
+        line_range.append(evidence.line_start)
+    if evidence.line_end is not None:
+        line_range.append(evidence.line_end)
+    return {
+        "id": evidence.id,
+        "file_path": evidence.file_path,
+        "line_range": line_range,
+        "commit_sha": evidence.commit_sha,
+        "code_snippet": evidence.code_snippet,
+        "source": evidence.source_type,
+        "description": evidence.description,
+    }
+
+
 @router.get("/{repo_id}/reviews/{pr_id}")
 async def get_review_report(repo_id: str, pr_id: str, db: AsyncSession = Depends(get_db)):
     """Get the latest review report for a pull request."""
@@ -963,6 +1314,19 @@ async def get_review_report(repo_id: str, pr_id: str, db: AsyncSession = Depends
         select(Finding).where(Finding.review_report_id == report.id)
     )
     findings = findings_result.scalars().all()
+    evidence_result = await db.execute(
+        select(EvidenceRef).where(EvidenceRef.review_report_id == report.id)
+    )
+    evidence_rows = evidence_result.scalars().all()
+    evidence_by_finding: dict[str, list[dict]] = {}
+    report_evidence: list[dict] = []
+    for evidence in evidence_rows:
+        if evidence.finding_id:
+            evidence_by_finding.setdefault(evidence.finding_id, []).append(
+                _evidence_ref_dict(evidence)
+            )
+        else:
+            report_evidence.append(_evidence_ref_dict(evidence))
 
     return {
         "id": report.id,
@@ -990,9 +1354,11 @@ async def get_review_report(repo_id: str, pr_id: str, db: AsyncSession = Depends
                 "rule_id": f.rule_id,
                 "scanner_source": f.scanner_source,
                 "is_blocking": f.is_blocking,
+                "evidence": evidence_by_finding.get(f.id, []),
             }
             for f in findings
         ],
+        "evidence": report_evidence,
         "uncertainty": report.uncertainty,
         "analysis_coverage": report.analysis_coverage,
         "recommended_action": report.recommended_action,
