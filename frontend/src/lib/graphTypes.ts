@@ -72,6 +72,8 @@ export interface ArchGraphNode {
   start_line: number | null;
   end_line: number | null;
   signature: string | null;
+  /** One-sentence plain-English description shown on hover. */
+  summary?: string | null;
   is_possibly_dead?: boolean;
   is_changed?: boolean;
   change_status?: string | null;
