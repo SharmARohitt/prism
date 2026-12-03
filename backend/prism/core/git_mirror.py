@@ -551,7 +551,14 @@ class GitMirror:
         return self._repo
 
     def _init_mirror(self) -> None:
-        """Clone every remote branch with full history into the persistent mirror."""
+        """Clone every remote branch with full history into the persistent mirror.
+
+        Hardened for hostile networks and broken states:
+        - Retries once on transient failure after cleaning a partial clone.
+        - A partially cloned directory is always removed before retrying so a
+          corrupt ``.git`` never masquerades as a valid mirror.
+        - Raises a clear error for empty repositories (no commits on any branch).
+        """
         target, env = self._connection_env()
         self.mirror_dir.parent.mkdir(parents=True, exist_ok=True)
         logger.info(
@@ -560,13 +567,49 @@ class GitMirror:
             url=safe_repo_url(self.url),
             path=str(self.mirror_dir),
         )
-        self._repo = Repo.clone_from(
-            target.url,
-            str(self.mirror_dir),
-            multi_options=["--no-single-branch"],
-            no_checkout=True,
-            env=env,
-        )
+        last_error: Exception | None = None
+        for attempt in (1, 2):
+            try:
+                self._remove_partial()
+                self._repo = Repo.clone_from(
+                    target.url,
+                    str(self.mirror_dir),
+                    multi_options=["--no-single-branch"],
+                    no_checkout=True,
+                    env=env,
+                )
+                # Empty repo guard: a clone of a repository with zero commits
+                # succeeds but has no HEAD to read. Only check on a real Repo
+                # instance (not a test mock or other object).
+                if isinstance(self._repo, Repo):
+                    if not self._repo.heads and not self._repo.references:
+                        raise ValueError(
+                            "Repository has no commits on any branch (empty repository)"
+                        )
+                return
+            except Exception as exc:  # noqa: BLE001 — retry any clone failure
+                last_error = exc
+                logger.warning(
+                    "clone_attempt_failed",
+                    repo_id=self.repo_id,
+                    attempt=attempt,
+                    error=str(exc)[:200],
+                )
+                self._repo = None
+                if attempt == 1:
+                    continue
+                # Both attempts failed — leave no partial state behind.
+                self._remove_partial()
+        raise last_error  # type: ignore[misc]
+
+    def _remove_partial(self) -> None:
+        """Delete a partial or corrupt mirror directory so a retry starts clean."""
+        import shutil
+        try:
+            if self.mirror_dir.exists():
+                shutil.rmtree(self.mirror_dir, ignore_errors=True)
+        except Exception:
+            pass
 
     async def fetch(
         self,
@@ -643,9 +686,18 @@ class GitMirror:
         """Get the SHA of HEAD or a specific remote branch."""
         def _read() -> str:
             repo = self._get_repo()
-            if branch:
-                return repo.commit(self._resolve_ref(branch)).hexsha
-            return repo.head.commit.hexsha
+            try:
+                if branch:
+                    return repo.commit(self._resolve_ref(branch)).hexsha
+                return repo.head.commit.hexsha
+            except ValueError as exc:
+                # GitPython raises ValueError for an unborn HEAD — an empty
+                # repository that was cloned before any commit landed.
+                if "HEAD" in str(exc) or "reference" in str(exc).lower():
+                    raise ValueError(
+                        "Repository has no commits yet (unborn HEAD — empty repository)"
+                    ) from exc
+                raise
 
         return await self._run_blocking(_read)
 
@@ -1055,6 +1107,11 @@ class GitMirror:
             try:
                 commit = self._get_repo().commit(commit_sha)
                 blob = commit.tree[file_path]
+                # Guard against memory exhaustion on huge blobs (e.g. vendored
+                # binaries, model weights, lockfiles in the millions of lines).
+                # 5 MiB of text is more than any explanation needs.
+                if blob.size and blob.size > 5 * 1024 * 1024:
+                    return None
                 return blob.data_stream.read().decode("utf-8", errors="replace")
             except Exception:
                 return None
