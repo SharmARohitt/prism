@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type HealthResponse, type Repository } from "@/lib/api";
 import { PrismIcon } from "@/components/icons";
-import PrismDiagram from "@/components/PrismDiagram";
+import PrismShowcase from "@/components/PrismShowcase";
 import styles from "./page.module.css";
 import { cn } from "@/lib/utils";
 
@@ -331,7 +331,7 @@ export default function LandingPage() {
           </div>
 
           <div className={styles.visual} aria-hidden="true">
-            <PrismDiagram />
+            <PrismShowcase />
           </div>
         </section>
 
