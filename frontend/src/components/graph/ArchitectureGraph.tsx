@@ -80,10 +80,10 @@ const CLUSTER_PAD_BOTTOM = 10;
 const CLUSTER_GAP = 44;
 const MAX_ROW_WIDTH = 1460;
 
-const FILE_PER_AREA = 10;
-const FILE_AREA_LIMIT = 14;
-const SYMBOL_PER_AREA = 8;
-const SYMBOL_AREA_LIMIT = 12;
+const FILE_PER_AREA = 5;
+const FILE_AREA_LIMIT = 8;
+const SYMBOL_PER_AREA = 6;
+const SYMBOL_AREA_LIMIT = 8;
 
 interface BuiltGraph {
   nodes: Node[];
@@ -295,8 +295,28 @@ async function buildClusterLayout(
   level: GraphLevel,
   showDeadCode: boolean,
   impactMode: boolean,
+  focusMode: boolean = false,
 ): Promise<BuiltGraph> {
-  const visible = data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
+  const allVisible = data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
+
+  // In focus mode, build the cross-area edge set first, then filter to only
+  // nodes with cross-area connections. This gives an instant skeleton of the
+  // architecture without clutter.
+  let visible = allVisible;
+  if (focusMode && !impactMode) {
+    const crossAreaSet = new Set<string>();
+    for (const edge of data.edges) {
+      const srcModule = data.nodes.find((n) => n.id === edge.source)?.module;
+      const tgtModule = data.nodes.find((n) => n.id === edge.target)?.module;
+      if (srcModule && tgtModule && srcModule !== tgtModule) {
+        crossAreaSet.add(edge.source);
+        crossAreaSet.add(edge.target);
+      }
+    }
+    // Fall back to all visible if no cross-area edges exist (e.g. single-module repo)
+    const focused = allVisible.filter((n) => crossAreaSet.has(n.id));
+    visible = focused.length > 0 ? focused : allVisible;
+  }
   const nodeW = level === "symbol" ? DENSE_NODE_W : NODE_W;
 
   const groups = new Map<string, ArchGraphNode[]>();
@@ -309,15 +329,56 @@ async function buildClusterLayout(
   // Rank areas so the busiest ones are always on screen, then cap how much
   // each area contributes. Without the cap a single dense folder turns the
   // picture into a wall of cards.
+  //
+  // Within each area, rank nodes by importance:
+  //   1. Nodes with cross-module edges (they connect the architecture)
+  //   2. Security-sensitive nodes (they matter to reviewers)
+  //   3. Highest degree (most connected within the area)
+  //
+  // The rest are hidden and shown as a "+N more" count so reviewers know
+  // how much is not visible without being overwhelmed by it.
   const perArea = level === "symbol" ? SYMBOL_PER_AREA : FILE_PER_AREA;
   const areaLimit = level === "symbol" ? SYMBOL_AREA_LIMIT : FILE_AREA_LIMIT;
+
+  // Build a set of node IDs that have at least one cross-area edge
+  const crossAreaNodes = new Set<string>();
+  for (const edge of data.edges) {
+    const srcModule = data.nodes.find((n) => n.id === edge.source)?.module;
+    const tgtModule = data.nodes.find((n) => n.id === edge.target)?.module;
+    if (srcModule && tgtModule && srcModule !== tgtModule) {
+      crossAreaNodes.add(edge.source);
+      crossAreaNodes.add(edge.target);
+    }
+  }
+
+  function nodeScore(n: ArchGraphNode): number {
+    return (
+      (crossAreaNodes.has(n.id) ? 100 : 0) +
+      (n.is_security_sensitive ? 50 : 0) +
+      (n.is_changed ? 30 : 0) +
+      (degree(n) * 2) +
+      (n.symbol_count ?? 0)
+    );
+  }
+
   const ranked = [...groups.entries()]
-    .map(([module, members]) => ({
-      module,
-      members: [...members].sort((a, b) => degree(b) - degree(a)),
-    }))
-    .sort((a, b) => b.members.length - a.members.length || a.module.localeCompare(b.module))
+    .map(([module, members]) => {
+      const sorted = [...members].sort((a, b) => nodeScore(b) - nodeScore(a));
+      return {
+        module,
+        members: sorted.slice(0, perArea),
+        hidden: Math.max(0, sorted.length - perArea),
+        total: sorted.length,
+      };
+    })
+    .sort((a, b) => {
+      // Areas with cross-module connections come first
+      const aCross = a.members.filter((m) => crossAreaNodes.has(m.id)).length;
+      const bCross = b.members.filter((m) => crossAreaNodes.has(m.id)).length;
+      return bCross - aCross || b.total - a.total || a.module.localeCompare(b.module);
+    })
     .slice(0, areaLimit);
+
   for (const group of ranked) {
     group.members = group.members.slice(0, perArea);
   }
@@ -386,6 +447,8 @@ async function buildClusterLayout(
         subtitle: module,
         color,
         count: group.members.length,
+        hidden_count: group.hidden ?? 0,
+        total: group.total ?? group.members.length,
         width,
         height,
       } satisfies GraphClusterData,
@@ -519,6 +582,9 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [showDeadCode, setShowDeadCode] = useState(false);
+  // Focus mode: only show nodes with cross-module connections — instant
+  // clarity for large repos. Can be toggled off to see all nodes.
+  const [focusMode, setFocusMode] = useState(false);
   const [shownSymbols, setShownSymbols] = useState(0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const graphRequestRef = useRef(0);
@@ -643,7 +709,7 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
     const build =
       level === "module"
         ? buildModuleLayout(graphData, repoName, showDeadCode, Boolean(commitSha))
-        : buildClusterLayout(graphData, level, showDeadCode, Boolean(commitSha));
+        : buildClusterLayout(graphData, level, showDeadCode, Boolean(commitSha), focusMode);
 
     build
       .then((layout) => {
@@ -664,7 +730,7 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
     return () => {
       cancelled = true;
     };
-  }, [graphData, level, showDeadCode, repoName, commitSha, requestKey]);
+  }, [graphData, level, showDeadCode, focusMode, repoName, commitSha, requestKey]);
 
   // ── Selection: highlight neighbourhood, dim others ────────
 
@@ -781,12 +847,23 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
     }
 
     if (level === "file") {
-      return `Showing ${counts.cards} files across ${counts.areas} areas · ${graphData.total_files} files in total · ${counts.edges} links`;
+      const totalFiles = graphData.total_files;
+      const hiddenFiles = totalFiles - counts.cards;
+      const focusSuffix = focusMode ? " · focused on cross-area connections" : "";
+      if (hiddenFiles > 0) {
+        return `${counts.cards} of ${totalFiles} files across ${counts.areas} areas · ${hiddenFiles} hidden (most connected shown)${focusSuffix}`;
+      }
+      return `${counts.cards} files across ${counts.areas} areas · ${counts.edges} links${focusSuffix}`;
     }
 
     const total = graphData.total_symbols || graphData.nodes.length;
-    return `Showing ${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${counts.edges} direct links`;
-  }, [graphData, level, shownSymbols, counts, showDeadCode, commitSha]);
+    const hidden = total - Math.min(shownSymbols, graphData.nodes.length);
+    const focusSuffix = focusMode ? " · focused view" : "";
+    if (hidden > 0) {
+      return `${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${hidden} hidden${focusSuffix}`;
+    }
+    return `${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${counts.edges} direct links${focusSuffix}`;
+  }, [graphData, level, shownSymbols, counts, showDeadCode, focusMode, commitSha]);
 
   const deadCount = graphData?.nodes.filter((n) => n.is_possibly_dead).length ?? 0;
   const sensitiveCount =
@@ -887,6 +964,27 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
           >
             <span className="h-2 w-2 rounded-full border border-dashed border-slate-500" />
             {showDeadCode ? "Hide" : "Show"} {deadCount} unlinked
+          </button>
+        )}
+
+        {/* Focus toggle — only for file/symbol levels */}
+        {level !== "module" && !commitSha && (
+          <button
+            onClick={() => setFocusMode((v) => !v)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium transition-all",
+              focusMode
+                ? "border-teal-500/40 bg-teal-500/10 text-teal-400"
+                : "border-slate-700/40 text-slate-500 hover:text-slate-300",
+            )}
+            title={
+              focusMode
+                ? "Showing only files with cross-area connections — click to show all"
+                : "Focus: show only files that connect different parts of the project"
+            }
+          >
+            <Sparkles className="h-2.5 w-2.5" />
+            {focusMode ? "Focused" : "Focus"}
           </button>
         )}
 
