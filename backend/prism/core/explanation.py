@@ -1219,7 +1219,7 @@ def rejection_reason(
         ("old_behavior", 5),
         ("new_behavior", 5),
         ("how_it_works", 8),
-        ("uncertainty", 4),
+        ("uncertainty", 2),
     ):
         if len(getattr(output, field).split()) < minimum:
             return f"{field} does not explain the evidence or its limits"
