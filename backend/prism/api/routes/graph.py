@@ -255,18 +255,20 @@ async def get_architecture_graph(
             Symbol.end_line,
             Symbol.signature,
         ])
+    # For file/module level we only need symbols to count them per file;
+    # loading all 3×limit symbols is wasteful. For symbol level we need them all.
+    sym_limit = limit * 3 if level == "symbol" else min(limit * 2, 3000)
     symbol_rows = (
         await db.execute(
             select(Symbol)
             .options(load_only(*symbol_columns))
             .where(Symbol.index_version_id == index_version.id)
             .order_by(Symbol.id)
-            .limit(limit * 3 + 1)
+            .limit(sym_limit + 1)
         )
     ).scalars().all()
-    symbols_truncated = len(symbol_rows) > limit * 3
-    symbols = symbol_rows[: limit * 3]
-
+    symbols_truncated = len(symbol_rows) > sym_limit
+    symbols = symbol_rows[:sym_limit]
     relationship_columns = [
         Relationship.id,
         Relationship.source_symbol_id,
@@ -278,17 +280,21 @@ async def get_architecture_graph(
     ]
     if level in {"file", "symbol"}:
         relationship_columns.append(Relationship.line_number)
+
+    # For file and module level, cross-file relationships are all we need.
+    # Limit hard to avoid loading tens of thousands of intra-file symbol calls.
+    rel_limit = limit * 2 if level == "symbol" else min(limit * 3, 2000)
     relationship_rows = (
         await db.execute(
             select(Relationship)
             .options(load_only(*relationship_columns))
             .where(Relationship.index_version_id == index_version.id)
             .order_by(Relationship.id)
-            .limit(limit * 5 + 1)
+            .limit(rel_limit + 1)
         )
     ).scalars().all()
-    relationships_truncated = len(relationship_rows) > limit * 5
-    relationships = relationship_rows[: limit * 5]
+    relationships_truncated = len(relationship_rows) > rel_limit
+    relationships = relationship_rows[:rel_limit]
 
     if level == "module":
         data = await asyncio.to_thread(
