@@ -336,9 +336,10 @@ function CommitCard({
             {commit.security_relevant && <Badge variant="warning" className="text-[9px]"><ShieldCheck className="mr-1 h-2.5 w-2.5" />review context</Badge>}
           </div>
           <Link href={detailHref} className="mt-2 block text-[15px] font-medium leading-relaxed text-slate-100 hover:text-prism-mint">
-            {commit.explanation || commit.message_headline}
+            {commit.explanation}
           </Link>
-          {commit.explanation && <p className="mt-1 truncate font-mono text-[10px] text-slate-600" title={commit.message}>{commit.message_headline}</p>}
+          {/* Show the raw commit message in a small monospace line below — developer reference only */}
+          <p className="mt-0.5 truncate font-mono text-[10px] text-slate-700" title={commit.message}>{commit.message_headline}</p>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
             <span>{commit.author_name}</span>
             <span className="flex items-center gap-1"><Calendar className="h-2.5 w-2.5" />{formatDateTime(commit.committed_at)}</span>

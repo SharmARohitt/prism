@@ -32,6 +32,7 @@ from prism.core.explainer import (
     CommitFacts,
     categorise,
     context_for,
+    deterministic,
     is_current_stamp,
     model_stamp,
     touches_security,
@@ -78,6 +79,13 @@ async def _require_repository(db: AsyncSession, repo_id: str):
 
 def _commit_dict(commit: Commit) -> dict:
     facts = CommitFacts.from_commit(commit)
+    # Always surface a plain-English explanation, never the raw commit message.
+    # If the LLM or background worker has not generated one yet, build a
+    # deterministic fallback instantly — it is honest and readable, and the
+    # background worker will upgrade it later when Ollama is available.
+    explanation = commit.explanation
+    if not explanation:
+        explanation = deterministic(facts)
     return {
         "id": commit.id,
         "sha": commit.sha,
@@ -99,8 +107,8 @@ def _commit_dict(commit: Commit) -> dict:
         "security_relevant": touches_security(facts),
         "analysis_status": commit.analysis_status.value if commit.analysis_status else None,
         "analysis_version": commit.analysis_version,
-        "explanation": commit.explanation,
-        "explanation_model": commit.explanation_model,
+        "explanation": explanation,
+        "explanation_model": commit.explanation_model or ("deterministic" if not commit.explanation else None),
         "explanation_detail": commit.explanation_detail,
     }
 
