@@ -347,9 +347,9 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
                 AnalysisJob.repository_id == existing_repo.id,
                 AnalysisJob.job_type.in_(ingestion_types),
                 AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
-            )
+            ).limit(1)
         )
-        if active_job.scalar_one_or_none():
+        if active_job.first():
             return RepositoryResponse.model_validate(existing_repo)
 
         job_result = await db.execute(
