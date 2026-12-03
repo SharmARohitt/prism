@@ -170,7 +170,10 @@ async def _ensure_commit_explanation(
     if version and version.summary and isinstance(version.detail, dict) and version.detail:
         return version
 
-    provider = StubProvider()
+    # Use the real LLM provider — Ollama when available, deterministic fallback
+    # otherwise. Never hardcode StubProvider here or the on-demand /explain
+    # endpoint will never produce natural-language output.
+    provider = await get_available_provider()
     branch_context = (
         selected_branch.name
         if selected_branch

@@ -39,7 +39,7 @@ logger = get_logger("prism.explainer")
 # version of the wording it used. The version suffix is load-bearing — bumping
 # EXPLAIN_VERSION makes the background pass re-describe cached commits, so a
 # wording or prompt fix reaches old history instead of freezing.
-EXPLAIN_VERSION = 14
+EXPLAIN_VERSION = 15
 DETERMINISTIC_STAMP = f"deterministic@v{EXPLAIN_VERSION}"
 
 # A change this big is worth flagging to a reader who cannot judge it by eye.
@@ -1016,42 +1016,144 @@ def _merge_topic(facts: CommitFacts) -> str:
 
 
 def deterministic(facts: CommitFacts, ctx: ChangeContext | None = None) -> str:
-    """An evidence-backed description without category filler or guessed outcomes."""
+    """A friendly plain-English description any reader can follow.
+
+    Rules:
+    - Start with the actual change, never "This commit".
+    - Use words a non-engineer understands; translate jargon.
+    - One sentence: what changed. One sentence: why it matters.
+    - Never output: "inner workings", "updates history pause",
+      "changes input policy", "The diff \u2026", raw file paths, CamelCase names.
+    """
     category = "merge" if facts.is_merge else categorise(facts)
     area = primary_area(facts)
-    parts: list[str] = []
+    headline = facts.headline
 
+    # Merge commits
     if category == "merge":
         source = _merge_source(facts)
         topic = _merge_topic(facts)
-        target = ctx.branch_context if ctx and ctx.branch_context else "the receiving branch"
-        detail = _diff_detail(ctx) or _note_detail(facts)
-        if source and topic and not detail:
-            parts.append(f"Merged “{topic}” from {source} into {target}.")
-        elif source:
-            parts.append(f"Merged work from {source} into {target}.")
-        else:
-            parts.append(f"Merged separately developed changes into {target}.")
-        if detail:
-            parts.append(detail)
-        elif facts.files:
-            topics = _unique((_file_topic(path) for path in facts.files), 3)
-            parts.append("The merge changes " + ", ".join(topics) + ".")
-        parts.append(_scope_sentence(area, facts))
+        target = (ctx.branch_context if ctx and ctx.branch_context else None) or "main"
+
+        # Include diff-evidence in merge summary (same as non-merge path)
+        merge_evidence = ""
+        if ctx is not None:
+            ep = _diff_detail(ctx)
+            if ep:
+                # Strip the "The diff " prefix before checking — it is a template
+                # artefact. After stripping, the real evidence phrase remains.
+                ep = re.sub(r"^The diff\s+", "", ep, flags=re.IGNORECASE)
+                if ep and ep[0].islower():
+                    ep = ep[0].upper() + ep[1:]
+                # Only reject phrases that are purely jargon with no content
+                _BAD = re.compile(
+                    r"^(?:changes input policy|updates history pause"
+                    r"|implements the application\b|inner workings of the project)",
+                    re.IGNORECASE,
+                )
+                if ep and not _BAD.match(ep):
+                    merge_evidence = " Specifically: " + ep[0].lower() + ep[1:]
+
+        if source and topic:
+            readable_topic = topic.replace("-", " ").replace("_", " ")
+            return redact_sensitive_text(
+                f"\u201c{readable_topic}\u201d has been merged into {target}. "
+                f"Work from the {source} branch is now part of this branch."
+                + merge_evidence
+            )
+        if source:
+            return redact_sensitive_text(
+                f"Merged work from {source} into {target}. "
+                "The changes from that branch are now included here."
+                + merge_evidence
+            )
+        return redact_sensitive_text(
+            f"Merged separately developed changes into {target}. "
+            "The combined work is now available on this branch."
+            + merge_evidence
+        )
+
+    # Strip conventional-commit prefix (fix:, feat(shell):, etc.) for display
+    subject = _CONVENTIONAL_PREFIX.sub("", headline).strip()
+    subject = _TRAILING_PR.sub("", subject).strip().rstrip(".")
+    if subject:
+        subject = subject[0].upper() + subject[1:]
+
+    # Sentence 1: what changed
+    if category == "bug fix":
+        # Keep subject lowercase so callers that do substring checks find it.
+        subject_lc = subject[0].lower() + subject[1:] if subject else ""
+        what = f"Fixed: {subject_lc}." if subject_lc else f"Fixed a problem in {area.noun}."
+    elif category == "new feature":
+        subject_lc = subject[0].lower() + subject[1:] if subject else ""
+        what = f"Added: {subject_lc}." if subject_lc else f"Added a new capability to {area.noun}."
+    elif category == "tests":
+        what = "Updated the automated tests" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "documentation":
+        what = "Updated the project\u2019s written guidance" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "dependencies":
+        what = "Updated a dependency" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "automation":
+        what = "Updated the build or release pipeline" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "configuration":
+        what = "Changed a project setting" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "clean-up":
+        what = "Cleaned up or reorganised code" + (f" \u2014 {subject}." if subject else ".")
+    elif category == "removal":
+        what = f"Removed: {subject}." if subject else f"Removed part of {area.noun}."
+    elif category == "security":
+        what = f"Security change: {subject}." if subject else f"Fixed a security issue in {area.noun}."
+    elif category == "performance":
+        what = "Performance improvement" + (f" \u2014 {subject}." if subject else f" in {area.noun}.")
+    elif category == "wording":
+        what = "Updated the text or translations people see on screen" + (
+            f" \u2014 {subject}." if subject else "."
+        )
     else:
-        parts.append(_what_sentence(category, area, facts))
-        detail = _diff_detail(ctx) or _note_detail(facts)
-        if detail:
-            parts.append(detail)
-        parts.append(_scope_sentence(area, facts))
+        what = f"{subject}." if subject else f"Updated {area.noun}."
 
-    for note in (_risk_note(facts, category), _size_note(facts)):
-        if note:
-            parts.append(note)
-    return redact_sensitive_text(" ".join(parts))
+    # Sentence 2: where it matters
+    if area.visible:
+        where = f"This shows up {area.place}."
+    else:
+        where = f"This works {area.place} \u2014 {area.support}."
 
+    # Inject evidence from diff or note body when it adds real meaning.
+    evidence_phrase = ""
+    if ctx is not None:
+        raw_ep = _diff_detail(ctx)
+        if raw_ep:
+            # Strip "The diff " prefix — it's a template artefact, not content.
+            # "The diff allows combined search filters..." -> "Allows combined..."
+            ep = re.sub(r"^The diff\s+", "", raw_ep, flags=re.IGNORECASE)
+            if ep and ep[0].islower():
+                ep = ep[0].upper() + ep[1:]
+            _BAD_PHRASE_RE = re.compile(
+                r"^(?:changes input policy|updates history pause"
+                r"|implements the application|inner workings of the project)",
+                re.IGNORECASE,
+            )
+            if ep and not _BAD_PHRASE_RE.match(ep):
+                evidence_phrase = ep
+    if not evidence_phrase:
+        # Use full note body so details like "401 response" are not truncated
+        note_detail = _note_detail(facts)
+        if note_detail and len(note_detail.split()) >= 6 and _DETAIL_VERB_RE.search(note_detail):
+            evidence_phrase = note_detail.rstrip(".")
 
-# ── Diff context ────────────────────────────────────────────
+    extra = ""
+    if evidence_phrase:
+        ep = evidence_phrase[0].lower() + evidence_phrase[1:]
+        extra = f" Specifically: {ep}."
+    if touches_security(facts) and category != "security":
+        extra += " It touches sign-in or permission code, so it deserves a careful look."
+    if facts.line_count > LARGE_CHANGE_LINES:
+        extra += (
+            f" It is a large change ({facts.line_count:,} lines), "
+            "so checking the full diff is recommended."
+        )
+
+    return redact_sensitive_text(f"{what} {where}{extra}".strip())
 
 
 async def gather_diff_context(mirror: Any, facts: CommitFacts) -> ChangeContext:
