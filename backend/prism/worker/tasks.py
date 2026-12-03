@@ -54,7 +54,10 @@ from prism.models import (
 logger = get_logger("prism.worker")
 
 REVIEW_ANALYZER_VERSION = "prism-review@2"
-PENDING_DISPATCH_LIMIT = 500
+PENDING_DISPATCH_LIMIT = 20
+# Jobs older than this are considered stale (the queue lost them across a
+# crash) and are failed instead of being re-enqueued for ever.
+STALE_JOB_SECONDS = 30 * 60
 _incremental_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
@@ -518,12 +521,34 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
     This is safe to call while other worker processes are alive: a live lease is
     never reset, and duplicate dispatches are harmless because claiming a job is
     an atomic status/attempt transition.
+
+    Stale queued jobs (older than STALE_JOB_SECONDS) are failed instead of
+    being rediscovered forever — the queue lost them across a crash and their
+    work is better requested fresh.
     """
     now = datetime.now(timezone.utc)
     expired = or_(AnalysisJob.lease_until.is_(None), AnalysisJob.lease_until <= now)
     pending: list[dict] = []
 
     async with get_session() as session:
+        # ── Expire stale queued jobs first ──────────────────────
+        stale_cutoff = now - timedelta(seconds=STALE_JOB_SECONDS)
+        stale = await session.execute(
+            update(AnalysisJob)
+            .where(
+                AnalysisJob.status == JobStatus.QUEUED,
+                AnalysisJob.created_at < stale_cutoff,
+                AnalysisJob.attempt >= 1,
+            )
+            .values(
+                status=JobStatus.FAILED,
+                lease_until=None,
+                error_message="Stale queued job expired (worker restart lost the queue)",
+                completed_at=now,
+                updated_at=now,
+            )
+        )
+
         retried = await session.execute(
             update(AnalysisJob)
             .where(
@@ -585,12 +610,13 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
     for job_data in pending:
         await queue.enqueue(job_data)
 
-    if retried.rowcount or exhausted.rowcount or pending:
+    if retried.rowcount or exhausted.rowcount or pending or stale.rowcount:
         logger.info(
             "pending_jobs_requeued",
             count=len(pending),
             leases_recovered=retried.rowcount,
             leases_exhausted=exhausted.rowcount,
+            stale_expired=stale.rowcount,
         )
     return len(pending)
 
