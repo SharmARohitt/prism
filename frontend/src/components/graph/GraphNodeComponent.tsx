@@ -63,6 +63,7 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
   const isDead = data.is_possibly_dead;
   const degree = (data.incoming_count ?? 0) + (data.outgoing_count ?? 0);
   const isHub = degree >= 5;
+  const summary = (data.summary ?? "").trim();
 
   return (
     <div
@@ -147,6 +148,35 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
         >
           !
         </span>
+      )}
+
+      {/* "What is this?" hover tooltip — plain-English summary from the
+          graph payload, no extra network call needed. */}
+      {summary && (
+        <div
+          className={cn(
+            "pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-56 -translate-x-1/2",
+            "rounded-lg border p-2 text-[10px] leading-snug text-slate-200 shadow-xl",
+            "group-hover:block",
+          )}
+          style={{
+            backgroundColor: "#0c1016",
+            borderColor: `${accent}55`,
+            boxShadow: "0 8px 24px rgba(0,0,0,0.7)",
+          }}
+          role="tooltip"
+        >
+          <span
+            className="mb-1 block text-[9px] font-semibold uppercase tracking-wide"
+            style={{ color: accent }}
+          >
+            What is this?
+          </span>
+          {summary}
+          <span className="mt-1 block text-[9px] text-slate-500">
+            Click for full details
+          </span>
+        </div>
       )}
       {data.changed && (
         <span

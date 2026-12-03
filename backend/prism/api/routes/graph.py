@@ -201,6 +201,54 @@ def _is_security_sensitive_name(name: str) -> bool:
     return any(kw in name_lower for kw in keywords)
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'s' if n == 1 else ''}"
+
+
+def _file_summary(label: str, path: str, language: str | None, symbol_count: int,
+                  is_sec: bool) -> str:
+    """One plain-English sentence describing a file, shown on hover."""
+    parts = [f"{label} is a {language or 'source'} file"]
+    parent = path.rsplit("/", 1)[0] if "/" in path else None
+    if parent:
+        parts.append(f"inside {parent}")
+    if symbol_count > 0:
+        parts.append(f"holding {_plural(symbol_count, 'parsed code part')}")
+    summary = ", ".join(parts) + "."
+    if is_sec:
+        summary += " It touches security-sensitive code, so review changes carefully."
+    return summary
+
+
+def _module_summary(label: str, file_count: int, symbol_count: int,
+                    is_sec: bool) -> str:
+    """One plain-English sentence describing a module, shown on hover."""
+    parts = [f"{label} is an area of the project"]
+    if file_count > 0:
+        parts.append(f"with {_plural(file_count, 'file')}")
+    if symbol_count > 0:
+        parts.append(_plural(symbol_count, "parsed code part"))
+    summary = ", ".join(parts) + "."
+    if is_sec:
+        summary += " It contains security-sensitive code, so review changes carefully."
+    return summary
+
+
+def _symbol_summary(sym_name: str, sym_type: str, docstring: str | None,
+                    language: str | None, is_sec: bool) -> str:
+    """One plain-English sentence describing a symbol, shown on hover."""
+    parts = [f"{sym_name} is a {sym_type}"
+             f"{' written in ' + language if language else ''}"]
+    summary = "".join(parts) + "."
+    if docstring:
+        clean = " ".join(docstring.split())
+        if clean:
+            summary += f" Its own description says: {clean[:200]}"
+    if is_sec:
+        summary += " It is security-sensitive based on its name."
+    return summary
+
+
 # ── Main graph endpoint ──────────────────────────────────────
 
 
@@ -254,6 +302,7 @@ async def get_architecture_graph(
             Symbol.start_line,
             Symbol.end_line,
             Symbol.signature,
+            Symbol.docstring,
         ])
     # For file/module level we only need symbols to count them per file;
     # loading all 3×limit symbols is wasteful. For symbol level we need them all.
@@ -406,6 +455,10 @@ def _build_module_graph(
                 "end_line": None,
                 "signature": None,
                 "is_possibly_dead": False,
+                "summary": _module_summary(
+                    short_name, len(fes), 0,
+                    _is_security_sensitive_name(module),
+                ),
             })
     else:
         for module, syms in sorted(module_symbols.items(), key=lambda x: (-len(x[1]), x[0])):
@@ -430,6 +483,12 @@ def _build_module_graph(
                 "end_line": None,
                 "signature": None,
                 "is_possibly_dead": False,
+                "summary": _module_summary(
+                    short_name,
+                    module_file_counts.get(module, 0),
+                    len(syms),
+                    module_sec[module],
+                ),
             })
 
     # Build module-level edges by aggregating symbol relationships
@@ -573,6 +632,9 @@ def _build_file_graph(
             "end_line": None,
             "signature": None,
             "is_possibly_dead": False,
+            "summary": _file_summary(
+                _get_short_name(path), path, fe.language, len(syms), is_sec
+            ),
         })
 
     # Build file-level edges — use both file-path relationships AND
@@ -741,6 +803,13 @@ def _build_symbol_graph(
             "start_line": sym.start_line,
             "end_line": sym.end_line,
             "signature": sym.signature,
+            "summary": _symbol_summary(
+                sym.name,
+                sym.symbol_type.value,
+                sym.docstring,
+                fe.language if fe else None,
+                _is_security_sensitive_name(sym.name),
+            ),
         })
 
     symbols_by_id = {symbol.id: symbol for symbol in symbols}
