@@ -309,9 +309,43 @@ def _default_ref_from_ls_remote(output: str) -> str | None:
     return targets[0] if len(targets) == 1 else None
 
 
-def is_safe_file_path(path: str) -> bool:
-    parsed = PurePosixPath(path)
-    return bool(path) and not parsed.is_absolute() and ".." not in parsed.parts
+def is_safe_file_path(repo_root: str, file_path: str) -> bool:
+    """
+    Validate file path against repository root using canonical resolution.
+    
+    Prevents path traversal attacks by:
+    1. Resolving all symlinks to their real targets
+    2. Normalizing path separators and relative components
+    3. Verifying the final path is within repo boundaries
+    
+    This is the industry-standard approach and prevents:
+    - Relative symlink escapes: /repo/symlink_to_parent/../../../etc/passwd
+    - Unicode/encoding tricks: /repo/%2e%2e/secret.txt  
+    - Double encoding: /repo/..%252f..%252fetc/passwd
+    - Symlink chains: Multiple symlinks creating escape routes
+    
+    Args:
+        repo_root: Canonical repository root directory
+        file_path: Requested file path (relative or absolute)
+        
+    Returns:
+        True if file_path is safely within repo_root, False otherwise
+    """
+    if not repo_root or not file_path:
+        return False
+    
+    try:
+        # Resolve to absolute canonical paths (follows all symlinks)
+        repo_root_canonical = os.path.realpath(repo_root)
+        file_path_absolute = os.path.realpath(os.path.join(repo_root, file_path))
+        
+        # Verify file is within repo boundaries
+        # Use os.sep to ensure correct path separator for platform
+        return file_path_absolute.startswith(repo_root_canonical + os.sep) or \
+               file_path_absolute == repo_root_canonical
+    except (OSError, ValueError):
+        # Path resolution failed (permission denied, invalid characters, etc.)
+        return False
 
 
 def _parse_hunks(patch: str) -> list[dict]:
@@ -930,7 +964,7 @@ class GitMirror:
     async def get_file_patch(
         self, base_sha: str | None, head_sha: str, file_path: str
     ) -> str | None:
-        if not is_safe_file_path(file_path):
+        if not is_safe_file_path(str(self.mirror_dir), file_path):
             raise ValueError("Invalid repository file path")
         try:
             return await self._run_blocking(lambda: self._file_patch(
@@ -1044,7 +1078,7 @@ class GitMirror:
                     ))
 
             for changed in changed_files:
-                if not is_safe_file_path(changed.path):
+                if not is_safe_file_path(str(self.mirror_dir), changed.path):
                     raise ValueError("Invalid repository file path")
                 try:
                     changed.patch = self._file_patch(
@@ -1100,7 +1134,7 @@ class GitMirror:
 
     async def get_file_content(self, file_path: str, commit_sha: str = "HEAD") -> str | None:
         """Get file content at a specific commit without touching the worktree."""
-        if not is_safe_file_path(file_path):
+        if not is_safe_file_path(str(self.mirror_dir), file_path):
             return None
 
         def _read() -> str | None:
@@ -1142,7 +1176,7 @@ class GitMirror:
                 if blob.type != "blob":
                     continue
                 path = str(blob.path)
-                if not is_safe_file_path(path):
+                if not is_safe_file_path(str(self.mirror_dir), path):
                     raise ValueError("Invalid repository file path")
                 hashes[path] = compute_content_hash(blob.data_stream.read())
             return hashes
