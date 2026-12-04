@@ -645,30 +645,37 @@ async def record_branch_history(
             for row in (await session.execute(linked_query)).all()
         }
         if reconcile_branch:
+            # Phase 3 optimization: Bulk insert branch_commits instead of per-commit queries.
+            # Collect all new links, then insert in batches (1 query instead of N).
+            to_insert = []
             for info in history:
                 commit = existing.get(info["sha"])
                 if commit and commit.id not in linked:
-                    await session.execute(
-                        branch_commits.insert().values(
-                            branch_id=branch.id,
-                            commit_id=commit.id,
-                            first_seen_at=_now(),
-                        )
-                    )
+                    to_insert.append({
+                        "branch_id": branch.id,
+                        "commit_id": commit.id,
+                        "first_seen_at": _now(),
+                    })
                     linked.add(commit.id)
+            
+            if to_insert:
+                await session.execute(branch_commits.insert(), to_insert)
 
         if reconcile_branch and not fast_forward:
+            # Phase 3 optimization: Bulk insert reachable_shas as well.
+            to_insert = []
             for sha in reachable_shas:
                 commit = existing.get(sha)
                 if commit and commit.id not in linked:
-                    await session.execute(
-                        branch_commits.insert().values(
-                            branch_id=branch.id,
-                            commit_id=commit.id,
-                            first_seen_at=_now(),
-                        )
-                    )
+                    to_insert.append({
+                        "branch_id": branch.id,
+                        "commit_id": commit.id,
+                        "first_seen_at": _now(),
+                    })
                     linked.add(commit.id)
+            
+            if to_insert:
+                await session.execute(branch_commits.insert(), to_insert)
 
         if limit is None and reconcile_branch and not fast_forward:
             current_ids = {
