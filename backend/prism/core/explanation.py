@@ -57,6 +57,7 @@ from prism.core.explainer import (
 )
 from prism.llm.provider import StubProvider
 from prism.logging_config import get_logger, redact_sensitive_text
+from prism.core.prompt_safety import sanitize_for_llm_prompt
 
 logger = get_logger("prism.explanation")
 
@@ -792,8 +793,8 @@ def build_detail_prompt(ctx: ChangeContext, avoid_names: set[str] | None = None)
 
     prompt = f"""Explain this software change from the evidence below.
 
-DEVELOPER'S NOTE: {facts.headline}
-FULL NOTE: {facts.body or "(none)"}
+DEVELOPER'S NOTE (JSON): {sanitize_for_llm_prompt(facts.headline)}
+FULL NOTE (JSON): {sanitize_for_llm_prompt(facts.body)}
 WHERE IT SITS: {area.noun} — {where}
 KIND OF CHANGE: {category}
 SIZE: +{facts.additions}/-{facts.deletions} lines across {facts.changed_file_count} file(s)
