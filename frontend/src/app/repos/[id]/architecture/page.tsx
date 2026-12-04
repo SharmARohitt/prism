@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import { useRepository } from "@/components/RepositoryContext";
 import { ArchitectureGraph } from "@/components/graph/ArchitectureGraph";
+import { UnusedComponents } from "@/components/graph/UnusedComponents";
 import { api } from "@/lib/api";
 import { EVIDENCE_META, isCommitImpactGraph, type ArchGraphNode, type PathTraceResponse } from "@/lib/graphTypes";
 import { buildCommitSourceHref, canOpenSourcePath } from "@/lib/sourceLinks";
@@ -88,6 +89,8 @@ export default function ArchitecturePage() {
           />
         </CardContent>
       </Card>
+
+      <UnusedComponents repoId={repoId} branch={branch} commitSha={commitSha} />
 
       <div className="grid gap-4 md:grid-cols-3">
         <GraphNote icon={<Network className="h-4 w-4 text-prism-mint" />} title="One snapshot, not a guess">

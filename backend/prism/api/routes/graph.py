@@ -1852,3 +1852,294 @@ async def trace_path(
         context,
         path_limits,
     )
+
+
+# ── Unused & orphaned components ─────────────────────────────
+
+
+@router.get("/{repo_id}/architecture-graph/unused")
+async def get_unused_components(
+    repo_id: str,
+    branch: str | None = Query(None, max_length=255),
+    commit_sha: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Deterministic unused & orphaned component analysis for one snapshot.
+
+    Pure static analysis over the already-indexed snapshot — no LLM
+    involved. Results are cached by (repo, commit_sha, analyzer_version)
+    so repeated Architecture page loads do not rescan the same snapshot.
+    """
+    from prism.core.usage import (
+        USAGE_ANALYZER_VERSION,
+        UsageFile,
+        UsageRelationship,
+        UsageSymbol,
+        analyze_usage,
+        find_unused_dependencies,
+        parse_package_json,
+        parse_requirements,
+    )
+    from prism.models import UnusedAnalysis
+
+    repo, selected_branch, index_version = await _resolve_graph_snapshot(
+        db, repo_id, branch, commit_sha
+    )
+    context = _graph_context(index_version, selected_branch, commit_sha)
+
+    if not index_version:
+        return {
+            "status": "no_snapshot",
+            "message": (
+                f"No analyzed snapshot exists for commit {commit_sha}."
+                if commit_sha
+                else "The selected branch has no analyzed snapshot yet."
+            ),
+            "summary": {},
+            "entry_points": [],
+            "findings": [],
+            "limitations": [],
+            "analysis_status": "incomplete",
+            **context,
+        }
+
+    # Cache hit check — same commit + same analyzer version
+    cached = (
+        await db.execute(
+            select(UnusedAnalysis).where(
+                UnusedAnalysis.repository_id == repo_id,
+                UnusedAnalysis.commit_sha == index_version.commit_sha,
+                UnusedAnalysis.analyzer_version == USAGE_ANALYZER_VERSION,
+            )
+        )
+    ).scalar_one_or_none()
+    if cached:
+        return {
+            **cached.result,
+            **context,
+            "cached": True,
+        }
+
+    # Load full snapshot: FileEntry, Symbol, Relationship
+    file_rows = (
+        await db.execute(
+            select(FileEntry)
+            .options(load_only(
+                FileEntry.id,
+                FileEntry.path,
+                FileEntry.language,
+                FileEntry.is_supported,
+                FileEntry.is_test,
+            ))
+            .where(FileEntry.index_version_id == index_version.id)
+            .order_by(FileEntry.path)
+        )
+    ).scalars().all()
+
+    _USAGE_SYM_LIMIT = 20_000
+    sym_rows = (
+        await db.execute(
+            select(Symbol)
+            .options(load_only(
+                Symbol.id,
+                Symbol.file_entry_id,
+                Symbol.name,
+                Symbol.qualified_name,
+                Symbol.symbol_type,
+                Symbol.start_line,
+                Symbol.end_line,
+                Symbol.signature,
+            ))
+            .where(Symbol.index_version_id == index_version.id)
+            .order_by(Symbol.id)
+            .limit(_USAGE_SYM_LIMIT + 1)
+        )
+    ).scalars().all()
+    sym_truncated = len(sym_rows) > _USAGE_SYM_LIMIT
+
+    _USAGE_REL_LIMIT = 50_000
+    rel_rows = (
+        await db.execute(
+            select(Relationship)
+            .options(load_only(
+                Relationship.id,
+                Relationship.source_symbol_id,
+                Relationship.target_symbol_id,
+                Relationship.source_symbol_name,
+                Relationship.target_symbol_name,
+                Relationship.source_file_path,
+                Relationship.target_file_path,
+                Relationship.relation_type,
+                Relationship.certainty,
+                Relationship.line_number,
+                Relationship.evidence,
+            ))
+            .where(Relationship.index_version_id == index_version.id)
+            .order_by(Relationship.id)
+            .limit(_USAGE_REL_LIMIT + 1)
+        )
+    ).scalars().all()
+    rel_truncated = len(rel_rows) > _USAGE_REL_LIMIT
+
+    file_id_map = {fe.id: fe for fe in file_rows}
+
+    usage_files = [
+        UsageFile(
+            path=fe.path,
+            language=fe.language,
+            is_supported=fe.is_supported,
+            is_test=fe.is_test,
+        )
+        for fe in file_rows
+    ]
+    usage_symbols = [
+        UsageSymbol(
+            id=sym.id,
+            file_path=file_id_map[sym.file_entry_id].path
+            if sym.file_entry_id in file_id_map
+            else "",
+            name=sym.name,
+            symbol_type=sym.symbol_type.value,
+            start_line=sym.start_line,
+            end_line=sym.end_line,
+            signature=sym.signature,
+            qualified_name=sym.qualified_name,
+        )
+        for sym in sym_rows[:_USAGE_SYM_LIMIT]
+        if sym.file_entry_id in file_id_map
+    ]
+    usage_rels = [
+        UsageRelationship(
+            source_symbol_id=rel.source_symbol_id,
+            target_symbol_id=rel.target_symbol_id,
+            source_symbol_name=rel.source_symbol_name,
+            target_symbol_name=rel.target_symbol_name,
+            source_file_path=rel.source_file_path,
+            target_file_path=rel.target_file_path,
+            relation_type=rel.relation_type.value,
+            certainty=rel.certainty.value,
+            line_number=rel.line_number,
+            evidence=rel.evidence,
+        )
+        for rel in rel_rows[:_USAGE_REL_LIMIT]
+    ]
+
+    analyzer_current = (
+        index_version.analyzer_version == ANALYZER_VERSION
+    )
+    truncated = sym_truncated or rel_truncated
+    # Run pure analysis off the event loop to avoid blocking async workers
+    analysis = await asyncio.to_thread(
+        analyze_usage,
+        usage_files,
+        usage_symbols,
+        usage_rels,
+        analyzer_current=analyzer_current,
+        truncated=truncated,
+    )
+
+    # ── Dependency category: manifests read from the local mirror ──
+    dependency_findings: list[dict] = []
+    dependency_limitation: str | None = None
+    if repo.mirror_path:
+        try:
+            from prism.core.git_mirror import GitMirror
+
+            mirror = GitMirror(repo.id, repo.url, repo.mirror_path)
+            if mirror.exists:
+                import_targets = set(analysis.get("import_targets", ()))
+
+                async def _read_manifest(path: str) -> str | None:
+                    try:
+                        return await mirror.get_file_content(path, index_version.commit_sha)
+                    except Exception:
+                        return None
+
+                requirements_text = await _read_manifest("requirements.txt")
+                if requirements_text:
+                    for unused in find_unused_dependencies(
+                        parse_requirements(requirements_text), import_targets
+                    ):
+                        unused["component"] = f"requirements.txt:{unused['name']}"
+                        unused["component_type"] = "dependency"
+                        unused["file_path"] = "requirements.txt"
+                        unused["category"] = "unused_dependency"
+                        unused["reachable_from_entry"] = False
+                        unused["commit_sha"] = index_version.commit_sha
+                        unused["analyzer"] = f"prism-{USAGE_ANALYZER_VERSION}"
+                        unused["node_id"] = None
+                        unused["start_line"] = None
+                        unused["end_line"] = None
+                        unused["incoming_references"] = 0
+                        unused["outgoing_relationships"] = 0
+                        dependency_findings.append(unused)
+
+                package_text = await _read_manifest("package.json")
+                if package_text:
+                    runtime, dev = parse_package_json(package_text)
+                    for is_dev, declared in ((False, runtime), (True, dev)):
+                        for unused in find_unused_dependencies(
+                            declared, import_targets, is_dev=is_dev
+                        ):
+                            unused["component"] = f"package.json:{unused['name']}"
+                            unused["component_type"] = "dependency"
+                            unused["file_path"] = "package.json"
+                            unused["category"] = "unused_dependency"
+                            unused["reachable_from_entry"] = False
+                            unused["commit_sha"] = index_version.commit_sha
+                            unused["analyzer"] = f"prism-{USAGE_ANALYZER_VERSION}"
+                            unused["node_id"] = None
+                            unused["start_line"] = None
+                            unused["end_line"] = None
+                            unused["incoming_references"] = 0
+                            unused["outgoing_relationships"] = 0
+                            dependency_findings.append(unused)
+        except Exception:
+            dependency_limitation = (
+                "Dependency manifests could not be read from the local mirror, "
+                "so the unused-dependency category is not covered for this snapshot."
+            )
+
+    commit_sha_actual = index_version.commit_sha
+    serialized_findings = [
+        f.as_dict(commit_sha_actual) for f in analysis["findings"]
+    ] + dependency_findings
+
+    limitations_all = analysis["limitations"] + (
+        [dependency_limitation] if dependency_limitation else []
+    )
+
+    dep_summary: dict = {
+        "unused_dependencies": len([f for f in dependency_findings if f["category"] == "unused_dependency"]),
+    }
+    merged_summary = {**analysis["summary"], **dep_summary}
+
+    result_payload = {
+        "summary": merged_summary,
+        "entry_points": analysis["entry_points"],
+        "findings": serialized_findings,
+        "reachable_files": analysis["reachable_files"],
+        "analysis_status": analysis["analysis_status"],
+        "limitations": limitations_all,
+        "sym_truncated": sym_truncated,
+        "rel_truncated": rel_truncated,
+    }
+
+    # Cache the result (upsert)
+    try:
+        db.add(UnusedAnalysis(
+            repository_id=repo_id,
+            commit_sha=commit_sha_actual,
+            analyzer_version=USAGE_ANALYZER_VERSION,
+            result=result_payload,
+        ))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        # Non-fatal — serve the result even if caching fails
+
+    return {
+        **result_payload,
+        **context,
+        "cached": False,
+    }
