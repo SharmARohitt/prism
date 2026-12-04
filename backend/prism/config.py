@@ -85,6 +85,40 @@ class Settings(BaseSettings):
         """Allow plain sqlite:/// — we'll convert to aiosqlite where needed."""
         return v
 
+    @field_validator("webhook_secret")
+    @classmethod
+    def _validate_webhook_secret(cls, v: str) -> str:
+        """
+        Validate webhook secret strength.
+        
+        Security requirement: Webhook secret must be:
+        - At least 32 characters (256 bits of entropy)
+        - Not the weak default value
+        
+        In production, enforce strong secret at startup.
+        In development, allow weak secret but warn.
+        """
+        if v == "change-me-to-a-random-secret":
+            # Weak default detected
+            import os
+            if os.getenv("ENVIRONMENT") == "production":
+                raise ValueError(
+                    "WEBHOOK_SECRET must be set to a strong value in production. "
+                    "It is currently the weak default 'change-me-to-a-random-secret'. "
+                    "Generate a strong secret with: "
+                    "python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+                )
+        
+        if len(v) < 32 and v != "change-me-to-a-random-secret":
+            # Allow the default for local dev, but reject any other short secret
+            raise ValueError(
+                f"WEBHOOK_SECRET must be at least 32 characters for security. "
+                f"Got {len(v)} characters. "
+                f"Generate with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+            )
+        
+        return v
+
     @property
     def git_mirror_path(self) -> Path:
         p = Path(self.git_mirror_dir)
