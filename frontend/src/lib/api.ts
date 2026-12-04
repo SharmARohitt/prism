@@ -29,20 +29,29 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   const headers = new Headers(options?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  // Add timeout via AbortController (60 seconds)
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000);
 
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const detail = body && typeof body === "object" && "detail" in body
-      ? (body as { detail: unknown }).detail
-      : res.statusText;
-    throw new APIError(res.status, detail, res.statusText);
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      const detail = body && typeof body === "object" && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : res.statusText;
+      throw new APIError(res.status, detail, res.statusText);
+    }
+
+    return res.json();
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  return res.json();
 }
 
 function toQuery(values: Record<string, string | number | boolean | null | undefined>): string {
