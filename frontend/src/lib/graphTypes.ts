@@ -246,6 +246,75 @@ export interface PathTraceResponse extends GraphContext {
   truncated?: boolean;
 }
 
+// ── Unused & orphaned components ───────────────────────────
+
+export type UsageConfidence = "high" | "medium" | "low";
+
+export type UsageCategory =
+  | "unused_file"
+  | "orphaned_module"
+  | "unused_symbol"
+  | "test_only_symbol"
+  | "unused_dependency"
+  | "unreachable_component";
+
+export type UsageComponentType =
+  | "file"
+  | "module"
+  | "function"
+  | "method"
+  | "class"
+  | "interface"
+  | "variable"
+  | "dependency";
+
+export interface UnusedFinding {
+  component: string;
+  component_type: UsageComponentType;
+  name: string;
+  file_path: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  category: UsageCategory;
+  reason: string;
+  incoming_references: number;
+  outgoing_relationships: number;
+  reachable_from_entry: boolean;
+  commit_sha: string | null;
+  evidence: string[];
+  analyzer: string;
+  confidence: UsageConfidence;
+  limitations: string[];
+  node_id: string | null;
+}
+
+export interface UnusedComponentsResponse extends GraphContext {
+  status?: "no_snapshot";
+  message?: string;
+  summary: {
+    files_scanned: number;
+    supported_files: number;
+    symbols_indexed: number;
+    relationships_indexed: number;
+    entry_points_found: number;
+    unused_files: number;
+    unused_symbols: number;
+    test_only_symbols: number;
+    orphaned_modules: number;
+    high_confidence: number;
+    findings_total: number;
+    unused_dependencies?: number;
+  };
+  entry_points: Array<{ path: string; reason: string }>;
+  findings: UnusedFinding[];
+  reachable_files?: number;
+  analysis_status: "complete" | "incomplete";
+  limitations: string[];
+  sym_truncated?: boolean;
+  rel_truncated?: boolean;
+  cached?: boolean;
+}
+
 // ── Visual constants ───────────────────────────────────────
 
 export const NODE_TYPE_META: Record<

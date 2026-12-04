@@ -326,6 +326,27 @@ class BranchImpact(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
+class UnusedAnalysis(Base):
+    """Cached deterministic unused-components analysis for one snapshot.
+
+    Keyed by repository + commit + analyzer version so a result can never
+    surface against the wrong architecture snapshot. Mirrors the
+    BranchImpact caching pattern.
+    """
+
+    __tablename__ = "unused_analyses"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "commit_sha", "analyzer_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id"), nullable=False)
+    commit_sha: Mapped[str] = mapped_column(String(GIT_SHA_LENGTH), nullable=False)
+    analyzer_version: Mapped[str] = mapped_column(String(64), default="unknown")
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class IndexVersion(Base):
     __tablename__ = "index_versions"
     __table_args__ = (UniqueConstraint("repository_id", "commit_sha"),)

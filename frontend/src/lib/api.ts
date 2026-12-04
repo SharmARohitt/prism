@@ -816,4 +816,15 @@ export const api = {
         commit_sha: scope.commitSha,
       })}`,
     ),
+
+  getUnusedComponents: (
+    repoId: string,
+    scope: { branch?: string; commitSha?: string } = {},
+  ) =>
+    apiFetch<import("./graphTypes").UnusedComponentsResponse>(
+      `/api/repositories/${repoId}/architecture-graph/unused${toQuery({
+        branch: scope.branch,
+        commit_sha: scope.commitSha,
+      })}`,
+    ),
 };
