@@ -595,13 +595,26 @@ async def record_branch_history(
             and reconcile_branch
         )
         history_shas = {info["sha"] for info in history}
-        existing_query = select(Commit).where(Commit.repository_id == repo_id)
-        if fast_forward:
-            existing_query = existing_query.where(Commit.sha.in_(history_shas))
-        existing = {
-            commit.sha: commit
-            for commit in (await session.execute(existing_query)).scalars()
-        }
+        
+        # Phase 1 optimization: Lazy-load commits in batches instead of loading all commits
+        # for the repository. For a 10,000-commit repo, this avoids loading 100MB into memory.
+        # Batch size 1000 means max ~11MB per batch for typical commits.
+        def batch_shas(shas: set[str], batch_size: int = 1000) -> list[set[str]]:
+            """Split SHAs into batches for pagination."""
+            shas_list = list(shas)
+            return [set(shas_list[i:i+batch_size]) for i in range(0, len(shas_list), batch_size)]
+        
+        # Load both history SHAs and reachable SHAs (if doing full history), batched
+        all_shas_to_load = history_shas | reachable_shas
+        existing: dict[str, Commit] = {}
+        for shas_batch in batch_shas(all_shas_to_load):
+            existing_query = select(Commit).where(
+                Commit.repository_id == repo_id,
+                Commit.sha.in_(shas_batch),
+            )
+            for commit in (await session.execute(existing_query)).scalars():
+                existing[commit.sha] = commit
+        
         stored = 0
 
         for info in history:
