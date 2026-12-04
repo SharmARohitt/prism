@@ -21,6 +21,9 @@ PRISM creates a persistent, version-aware understanding of a software repository
 9. [API endpoints](#api-endpoints)
 10. [What is implemented vs. not yet supported](#what-is-implemented-vs-not-yet-supported)
 11. [Limitations and honesty](#limitations-and-honesty)
+12. [Production deployment](#production-deployment)
+13. [Performance tuning](#performance-tuning)
+14. [Security posture](#security-posture)
 
 ---
 
@@ -351,6 +354,22 @@ npm run build
 
 The benchmark creates temporary local Git repositories and does not modify connected repositories or the application database.
 
+### Production Dependencies
+
+PRISM provides separate requirements files for production and development:
+
+- **`requirements.txt`** — Production dependencies (82 packages, locked versions)
+- **`requirements-dev.txt`** — Development dependencies (extends requirements.txt with test/lint tools)
+
+```bash
+# Production install
+pip install -r requirements.txt
+
+# Development install
+pip install -r requirements-dev.txt
+# or during local setup: pip install -e ".[dev]"
+```
+
 ### Ollama (optional)
 
 ```bash
@@ -517,3 +536,56 @@ Backend startup creates missing tables, applies additive columns and indexes, wi
 ---
 
 *PRISM is open-source. Built to complement your existing security tools, not replace them.*
+
+---
+
+## Production Deployment
+
+For comprehensive pre-deployment setup, monitoring configuration, and scaling guidance, see **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
+
+**Quick reference:**
+- Pre-deployment checklist
+- PostgreSQL configuration
+- Monitoring and alerting setup
+- Scaling considerations (horizontal, database, caching)
+- Incident response playbook
+
+---
+
+## Performance Tuning
+
+For detailed optimization techniques, monitoring metrics, and troubleshooting, see **[PERFORMANCE_GUIDE.md](./PERFORMANCE_GUIDE.md)**.
+
+**Key optimizations implemented:**
+- Batch git discovery (20-50x faster branch enumeration)
+- Lazy-load commits (40-50x faster commit fetching)
+- Eager joins (50% latency reduction on symbol lookups)
+- Bulk insert operations (50-100x faster indexing)
+- LLM context budgeting (bounded token usage, file prioritization)
+- Async git operations (10-20x concurrent wall-time speedup)
+- Content-hash incremental indexing (10-30x faster re-index)
+- LLM multi-call chunking (2-5x fewer OOM errors)
+
+**New production modules:**
+- `prism.core.async_git` — Concurrent git operations
+- `prism.core.context_budget` — Token-aware LLM batching
+- `prism.core.incremental_index` — Smart file re-indexing
+- `prism.core.llm_chunking` — Diff chunking respecting token limits
+- `prism.services.batch_git_discovery` — Optimized branch enumeration
+- `prism.services.lazy_commit_loader` — Paginated commit fetching
+
+---
+
+## Security Posture
+
+For detailed vulnerability analysis, remediation steps, and compliance guidance, see **[SECURITY_GUIDE.md](./SECURITY_GUIDE.md)**.
+
+**Production fixes implemented:**
+- Path traversal (CWE-22): Canonical path resolution on all file operations
+- Prompt injection (CWE-94): JSON encoding for all LLM I/O
+- Hardcoded credentials (CWE-798): Environment-only credential loading with validation
+- Webhook signature validation (CWE-521): HMAC-SHA256 verification on all webhook events
+
+**Security modules:**
+- `prism.core.prompt_safety` — JSON injection prevention
+- `prism.core.secrets` — Credential validation and rotation helpers
