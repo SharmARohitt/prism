@@ -641,7 +641,7 @@ async def commit_source(
 ):
     repo = await _require_repository(db, repo_id)
     await _require_commit(db, repo_id, commit_sha)
-    if not is_safe_file_path(file_path) or end < start or end - start > 500:
+    if not is_safe_file_path(repo.mirror_path, file_path) or end < start or end - start > 500:
         raise HTTPException(status_code=400, detail="Invalid file path or line range")
     mirror = GitMirror(repo_id, repo.url, repo.mirror_path)
     content = await mirror.get_file_content(file_path, commit_sha) if mirror.exists else None
