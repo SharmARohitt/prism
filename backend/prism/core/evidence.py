@@ -61,9 +61,13 @@ async def gather_index_evidence(
             "manifest": {"changed_files": len(paths), "matched_files": 0},
         }
 
+    # Phase 1 optimization: Eager load symbols with file entries in a single query
+    # instead of separate Symbol query followed by in-memory file lookup (N+1 pattern).
+    # Join Symbol → FileEntry to fetch both in one query, then associate inline.
     symbol_rows = list((
         await session.execute(
-            select(Symbol)
+            select(Symbol, FileEntry)
+            .join(FileEntry, Symbol.file_entry_id == FileEntry.id)
             .where(
                 Symbol.index_version_id == snapshot.id,
                 Symbol.file_entry_id.in_(file_by_id),
@@ -71,7 +75,7 @@ async def gather_index_evidence(
             .order_by(Symbol.file_entry_id, Symbol.start_line)
             .limit(symbol_limit + 1)
         )
-    ).scalars())
+    ).all())
     relationship_rows = list((
         await session.execute(
             select(Relationship)
@@ -130,10 +134,9 @@ async def gather_index_evidence(
     ).scalars()) if neighbor_paths else []
 
     symbols = []
-    for symbol in symbol_rows[:symbol_limit]:
-        file = file_by_id.get(symbol.file_entry_id)
+    for symbol, file in symbol_rows[:symbol_limit]:
         symbols.append({
-            "path": file.path if file else None,
+            "path": file.path,
             "name": symbol.name,
             "qualified_name": symbol.qualified_name,
             "type": symbol.symbol_type.value,
