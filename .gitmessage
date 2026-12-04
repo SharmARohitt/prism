@@ -1,0 +1,25 @@
+# <type>(<scope>): <subject>
+#
+# <body>
+#
+# <references>
+
+# --- INSTRUCTIONS ---
+# Line 1: type(scope): subject (imperative, present tense, 72 chars max)
+#
+# Types: feat, fix, perf, test, docs, refactor, chore, ci, build, style
+# Scopes: graph, indexer, api, frontend, models, worker, etc.
+#
+# Body: Explain WHAT and WHY (not HOW). Use markdown headers.
+# - Problem/Motivation (why this change exists)
+# - Solution (approach and key decisions)
+# - Impact (what users/developers experience, perf, compat)
+# - Testing/Verification (how to validate)
+#
+# References: Fixes #123, Related to #456, Closes #789
+#
+# Examples:
+# feat(graph): deterministic unused code analysis
+# fix(worker): prevent job lease exhaustion on restart
+# perf(query): reduce graph load from 12s to 3.5s
+# refactor(models): consolidate usage tracking tables
