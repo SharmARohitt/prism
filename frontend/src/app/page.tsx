@@ -22,6 +22,7 @@ import {
   ChevronDown,
   Layers,
   Code2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -200,6 +201,9 @@ export default function LandingPage() {
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [repos, setRepos] = useState<Repository[]>([]);
+  const [removingRepoIds, setRemovingRepoIds] = useState<Set<string>>(new Set());
+  const [clearingAll, setClearingAll] = useState(false);
+  const [repoActionError, setRepoActionError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastInspectedUrl = useRef<string>("");
@@ -290,6 +294,46 @@ export default function LandingPage() {
       setConnectError(e instanceof Error ? e.message : "Failed to connect repository");
     } finally {
       setConnecting(false);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (clearingAll) return;
+    setClearingAll(true);
+    setRepoActionError(null);
+    try {
+      await api.deleteAllRepos();
+      setRepos([]);
+    } catch (e) {
+      setRepoActionError(
+        e instanceof Error ? e.message : "Could not clear connected repositories",
+      );
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
+  const handleRemoveRepo = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    repoId: string,
+  ) => {
+    event.stopPropagation();
+    if (removingRepoIds.has(repoId) || clearingAll) return;
+    setRemovingRepoIds(current => new Set(current).add(repoId));
+    setRepoActionError(null);
+    try {
+      await api.deleteRepo(repoId);
+      setRepos(current => current.filter(repo => repo.id !== repoId));
+    } catch (e) {
+      setRepoActionError(
+        e instanceof Error ? e.message : "Could not remove the repository",
+      );
+    } finally {
+      setRemovingRepoIds(current => {
+        const next = new Set(current);
+        next.delete(repoId);
+        return next;
+      });
     }
   };
 
@@ -560,28 +604,72 @@ export default function LandingPage() {
                 <span className={styles.repoCount}>
                   {String(repos.length).padStart(2, "0")} REPOSITORIES
                 </span>
+                <button
+                  type="button"
+                  className={styles.clearAllButton}
+                  onClick={handleClearAll}
+                  disabled={clearingAll || removingRepoIds.size > 0}
+                  aria-busy={clearingAll}
+                  aria-live="polite"
+                >
+                  {clearingAll ? (
+                    <>
+                      <Loader2 className={styles.clearAllSpinner} aria-hidden="true" />
+                      Clearing…
+                    </>
+                  ) : (
+                    "Clear all"
+                  )}
+                </button>
               </div>
             </div>
             <div className={styles.repoList}>
               {repos.map(repo => (
-                <button
-                  key={repo.id}
-                  onClick={() => router.push(`/repos/${repo.id}`)}
-                  className={styles.repoButton}
-                >
-                  <span className={styles.repoIcon}>
-                    <Github aria-hidden="true" />
-                  </span>
-                  <span className={styles.repoInfo}>
-                    <span className={styles.repoName}>{repo.full_name}</span>
-                    <span className={styles.repoMeta}>
-                      {repo.provider} <span>·</span> {repo.default_branch}
+                <div key={repo.id} className={styles.repoCard}>
+                  <button
+                    type="button"
+                    onClick={() => router.push(`/repos/${repo.id}`)}
+                    className={styles.repoButton}
+                  >
+                    <span className={styles.repoIcon}>
+                      <Github aria-hidden="true" />
                     </span>
-                  </span>
-                  <ArrowRight className={styles.repoArrow} aria-hidden="true" />
-                </button>
+                    <span className={styles.repoInfo}>
+                      <span className={styles.repoName}>{repo.full_name}</span>
+                      <span className={styles.repoMeta}>
+                        {repo.provider} <span>·</span> {repo.default_branch}
+                      </span>
+                    </span>
+                    <ArrowRight className={styles.repoArrow} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.removeRepoButton}
+                    onClick={event => handleRemoveRepo(event, repo.id)}
+                    disabled={removingRepoIds.has(repo.id) || clearingAll}
+                    aria-label={
+                      removingRepoIds.has(repo.id)
+                        ? `Removing ${repo.full_name}`
+                        : `Remove ${repo.full_name}`
+                    }
+                    aria-busy={removingRepoIds.has(repo.id)}
+                    title={`Remove ${repo.full_name}`}
+                  >
+                    {removingRepoIds.has(repo.id) ? (
+                      <Loader2 className={styles.removeSpinner} aria-hidden="true" />
+                    ) : (
+                      <X aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               ))}
             </div>
+            {repoActionError && (
+              <p className={styles.repoActionError} role="alert">
+                <AlertCircle aria-hidden="true" />
+                {repoActionError}
+              </p>
+            )}
           </section>
         )}
 
