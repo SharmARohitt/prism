@@ -21,20 +21,55 @@ async def resolve_branch(
     branch_name: str | None = None,
 ) -> tuple[Repository, Branch]:
     repo = await resolve_repository(db, repo_id)
-    selected = branch_name or repo.selected_branch or repo.default_branch
-    branch = (
+    if branch_name:
+        branch = (
+            await db.execute(
+                select(Branch).where(
+                    Branch.repository_id == repo_id,
+                    Branch.name == branch_name,
+                    Branch.is_deleted == False,
+                    Branch.is_accessible == True,
+                )
+            )
+        ).scalar_one_or_none()
+        if not branch:
+            raise ValueError("Branch not found or not accessible")
+        return repo, branch
+
+    candidates = [
+        candidate
+        for candidate in (repo.selected_branch, repo.default_branch, "main", "master")
+        if candidate
+    ]
+    for candidate in candidates:
+        branch = (
+            await db.execute(
+                select(Branch).where(
+                    Branch.repository_id == repo_id,
+                    Branch.name == candidate,
+                    Branch.is_deleted == False,
+                    Branch.is_accessible == True,
+                )
+            )
+        ).scalar_one_or_none()
+        if branch:
+            return repo, branch
+
+    fallback = (
         await db.execute(
-            select(Branch).where(
+            select(Branch)
+            .where(
                 Branch.repository_id == repo_id,
-                Branch.name == selected,
                 Branch.is_deleted == False,
                 Branch.is_accessible == True,
             )
+            .order_by(Branch.is_default.desc(), Branch.last_synced_at.desc(), Branch.name)
+            .limit(1)
         )
     ).scalar_one_or_none()
-    if not branch:
+    if not fallback:
         raise ValueError("Branch not found or not accessible")
-    return repo, branch
+    return repo, fallback
 
 
 async def resolve_snapshot(

@@ -25,13 +25,14 @@ export class APIError extends Error {
   }
 }
 
-export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, options?: RequestInit & { timeout?: number }): Promise<T> {
   const headers = new Headers(options?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
-  // Add timeout via AbortController (60 seconds)
+  // Add timeout via AbortController (default 60 seconds, can be overridden)
+  const timeoutMs = options?.timeout ?? 60000;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${API_BASE}${path}`, {
@@ -49,6 +50,12 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     }
 
     return res.json();
+  } catch (err) {
+    // Handle abort errors (timeout)
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Request timed out. Backend may be offline or processing is taking too long.");
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -237,9 +244,17 @@ export interface IngestionStatus {
   languages_detected: Record<string, number>;
   files_indexed: number;
   symbols_indexed: number;
+  unsupported_languages: Record<string, number>;
+  branches_discovered: number;
+  branches_accessible: number;
   errors: string[];
   warnings: string[];
   error_message: string | null;
+  // Truthfulness fields
+  has_symbols: boolean;
+  has_accessible_branches: boolean;
+  indexing_status: "complete" | "partial" | "failed" | "pending";
+  indexing_summary: string;
 }
 
 export interface GraphNode {
@@ -578,6 +593,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ url, provider, branch }),
     }),
+
+  deleteRepo: (id: string) =>
+    apiFetch<{ deleted: boolean; repository_id: string }>(
+      `/api/repositories/${id}`,
+      { method: "DELETE" }
+    ),
+
+  deleteAllRepos: () =>
+    apiFetch<{ deleted: number; message: string }>(
+      "/api/repositories",
+      { method: "DELETE" }
+    ),
 
   inspectRepo: (url: string) =>
     apiFetch<{

@@ -53,8 +53,9 @@ export default function OnboardingPage() {
     return () => clearInterval(interval);
   }, [polling, fetchStatus]);
 
-  const isComplete = status?.status === "completed";
-  const isFailed = status?.status === "failed";
+  const isComplete = status?.indexing_status === "complete";
+  const isFailed = status?.indexing_status === "failed" || status?.status === "failed";
+  const isPartial = status?.indexing_status === "partial";
   const isRunning = status?.status === "running";
   const pct = Math.round(status?.progress || 0);
   const stageIndex: Record<string, number> = {
@@ -133,21 +134,23 @@ export default function OnboardingPage() {
         description={
           isComplete
             ? "Your selected branch is ready. Other discovered branches continue syncing in the background."
-            : isFailed
-              ? "Something interrupted ingestion. The details below show what needs attention."
-              : status?.status === "queued"
-                ? "Waiting for a worker to pick this up. This page updates automatically."
-                : "PRISM is reading the repository and building its map. This page updates automatically."
+            : isPartial
+              ? status?.indexing_summary || "Some parts of the repository were indexed, but coverage is incomplete."
+              : isFailed
+                ? "Something interrupted ingestion. The details below show what needs attention."
+                : status?.status === "queued"
+                  ? "Waiting for a worker to pick this up. This page updates automatically."
+                  : "PRISM is reading the repository and building its map. This page updates automatically."
         }
         meta={
           <>
-            <Badge variant={isComplete ? "success" : isFailed ? "error" : "info"}>
+            <Badge variant={isComplete ? "success" : isFailed ? "error" : isPartial ? "warning" : "info"}>
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  isComplete ? "bg-emerald-400" : isFailed ? "bg-red-400" : "bg-sky-400"
+                  isComplete ? "bg-emerald-400" : isFailed ? "bg-red-400" : isPartial ? "bg-amber-400" : "bg-sky-400"
                 }`}
               />
-              {status?.status || "starting"}
+              {status?.indexing_status || status?.status || "starting"}
             </Badge>
             {status?.commit_sha && (
               <span className="prism-chip">commit {status.commit_sha.substring(0, 12)}</span>
@@ -215,23 +218,39 @@ export default function OnboardingPage() {
               <p className="text-[15px] font-semibold text-slate-100">
                 {isComplete
                   ? "Ingestion complete"
-                  : isFailed
-                    ? "Ingestion needs attention"
-                    : status?.status === "queued"
-                      ? "Waiting to start"
-                      : "Reading the repository…"}
+                  : isPartial
+                    ? "Indexing partial"
+                    : isFailed
+                      ? "Ingestion needs attention"
+                      : status?.status === "queued"
+                        ? "Waiting to start"
+                        : "Reading the repository…"}
               </p>
               <p className="mt-1 text-[13px] leading-relaxed text-prism-text-muted">
                 {isComplete
                   ? "You can open the dashboard, timeline, or architecture map now."
-                  : "You can leave this page — ingestion keeps running in the background."}
+                  : isPartial
+                    ? status?.indexing_summary || "Some parts indexed, but coverage incomplete. See details below."
+                    : isFailed
+                      ? status?.indexing_summary || "Ingestion encountered issues."
+                      : "You can leave this page — ingestion keeps running in the background."}
               </p>
               <Progress value={pct} className="mt-3" />
-              {status?.error_message && (
-                <p className="mt-3 flex items-start gap-1.5 text-xs text-prism-danger">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  {status.error_message}
-                </p>
+              {(status?.error_message || status?.errors?.length) && (
+                <div className="mt-3 space-y-2">
+                  {status?.error_message && (
+                    <p className="flex items-start gap-1.5 text-xs text-prism-danger">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      {status.error_message}
+                    </p>
+                  )}
+                  {status?.errors?.slice(0, 3).map((err, i) => (
+                    <p key={i} className="flex items-start gap-1.5 text-xs text-prism-danger">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      {err}
+                    </p>
+                  ))}
+                </div>
               )}
             </div>
           </div>

@@ -179,6 +179,12 @@ async def _append_explanation_once(
     branch_context: str | None,
     fingerprint: str,
     force: bool,
+    requested_provider: str | None = None,
+    requested_model: str | None = None,
+    actual_provider: str | None = None,
+    actual_model: str | None = None,
+    fallback_reason: str | None = None,
+    generation_status: str = "deterministic_fallback",
 ) -> ExplanationVersion:
     commit = await _locked_commit(session, repository_id, commit_sha)
     current = await current_explanation(
@@ -240,6 +246,12 @@ async def _append_explanation_once(
         detail=detail,
         analyzer_version=analyzer_version,
         model=model,
+        requested_provider=requested_provider,
+        requested_model=requested_model,
+        actual_provider=actual_provider,
+        actual_model=actual_model,
+        fallback_reason=fallback_reason,
+        generation_status=generation_status,
         branch_context=branch_context,
         context_hash=fingerprint,
         evidence=evidence,
@@ -268,6 +280,12 @@ async def append_explanation(
     ctx: ChangeContext,
     branch_context: str | None = None,
     force: bool = True,
+    requested_provider: str | None = None,
+    requested_model: str | None = None,
+    actual_provider: str | None = None,
+    actual_model: str | None = None,
+    fallback_reason: str | None = None,
+    generation_status: str = "deterministic_fallback",
 ) -> ExplanationVersion:
     """Append one generation and make it current within its branch scope.
 
@@ -291,6 +309,12 @@ async def append_explanation(
                 branch_context=branch_context,
                 fingerprint=fingerprint,
                 force=force,
+                requested_provider=requested_provider,
+                requested_model=requested_model,
+                actual_provider=actual_provider,
+                actual_model=actual_model,
+                fallback_reason=fallback_reason,
+                generation_status=generation_status,
             )
         except Exception as exc:
             await session.rollback()

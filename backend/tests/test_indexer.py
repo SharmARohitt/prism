@@ -219,3 +219,51 @@ class TestCodeIndexer:
         assert result.unsupported == []
         assert result.total_symbols == 0
         assert result.total_relationships == 0
+
+    async def test_index_csharp_file_extracts_symbols(self, sample_csharp_code):
+        """Test that C# files extract classes, methods, interfaces, and properties.
+        
+        This is a regression test for a past issue where C# parser initialization
+        failed silently, returning 0 symbols from valid C# files.
+        """
+        indexer = CodeIndexer()
+        from unittest.mock import AsyncMock
+        mirror = AsyncMock()
+        mirror.url = ""
+
+        result = await indexer.index_file("UserManager.cs", sample_csharp_code, mirror)
+
+        assert result.path == "UserManager.cs"
+        assert result.language == "csharp"
+        assert result.is_supported, f"C# should be supported. Errors: {result.errors}"
+        assert len(result.symbols) > 0, "C# file should extract symbols"
+
+        # Check we found the namespace
+        namespace_symbols = [s for s in result.symbols if s.symbol_type.value == "module"]
+        assert any(s.name == "UserService" for s in namespace_symbols), "Should find namespace"
+
+        # Check we found the class
+        class_symbols = [s for s in result.symbols if s.symbol_type.value == "class"]
+        class_names = [s.name for s in class_symbols]
+        assert "UserManager" in class_names, f"Should find UserManager class. Got: {class_names}"
+        assert "User" in class_names, f"Should find User class. Got: {class_names}"
+
+        # Check we found the interface
+        interface_symbols = [s for s in result.symbols if s.symbol_type.value == "interface"]
+        interface_names = [s.name for s in interface_symbols]
+        assert "IUserRepository" in interface_names, f"Should find IUserRepository interface. Got: {interface_names}"
+
+        # Check we found methods
+        method_symbols = [s for s in result.symbols if s.symbol_type.value == "method"]
+        method_names = [s.name for s in method_symbols]
+        assert "Authenticate" in method_names, f"Should find Authenticate method. Got: {method_names}"
+        assert "CreateToken" in method_names, f"Should find CreateToken method. Got: {method_names}"
+        assert "VerifyPassword" in method_names, f"Should find VerifyPassword method. Got: {method_names}"
+
+    async def test_csharp_parser_available(self):
+        """Test that C# parser is available and can be initialized."""
+        from prism.core.indexer import is_parser_available
+        
+        # This test verifies that the C# parser initialization fix is working
+        result = is_parser_available("csharp")
+        assert result is not False, "C# parser should be available (not explicitly fail)"

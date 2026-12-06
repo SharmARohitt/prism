@@ -18,13 +18,28 @@ async def health_check():
     settings = get_settings()
     provider = get_provider()
     llm_available = await provider.is_available()
+    
+    # Determine database type from connection string
+    db_type = "postgresql" if "postgresql" in settings.database_url else "sqlite"
+    
+    # Determine active LLM provider from priority list
+    provider_priority = settings.llm_provider_priority.split(",")
+    active_provider = provider_priority[0].strip() if provider_priority else "stub"
+    
+    # Use the appropriate model name
+    if active_provider == "openai":
+        llm_model = settings.openai_model
+    elif active_provider == "ollama":
+        llm_model = settings.ollama_model
+    else:
+        llm_model = "stub"
 
     return HealthResponse(
         status="ok",
         version=__version__,
-        database="sqlite" if settings.is_sqlite else "postgresql",
-        llm_provider=settings.llm_provider,
-        llm_model=settings.ollama_model,
+        database=db_type,
+        llm_provider=active_provider,
+        llm_model=llm_model,
         llm_available=llm_available,
     )
 

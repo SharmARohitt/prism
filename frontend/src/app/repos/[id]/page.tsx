@@ -33,7 +33,7 @@ export default function RepositoryDashboard() {
   const params = useParams();
   const router = useRouter();
   const repoId = params.id as string;
-  const { selectedBranch, branches, refresh, loading: repositoryLoading, error: repositoryError } = useRepository();
+  const { selectedBranch, branches, refresh, selectBranch, loading: repositoryLoading, error: repositoryError } = useRepository();
   const overviewKey = JSON.stringify([repoId, selectedBranch]);
   const [overviewState, setOverviewState] = useState<{ key: string; overview: RepositoryOverview } | null>(null);
   const [loadingState, setLoadingState] = useState({ key: overviewKey, loading: true });
@@ -129,14 +129,27 @@ export default function RepositoryDashboard() {
   }
 
   if (!repositoryLoading && !selectedBranch) {
-    return (
-      <div className="mx-auto max-w-7xl space-y-3 px-4 py-8">
-        <GitBranch className="h-5 w-5 text-prism-mint" />
-        <p className="text-sm text-slate-300">No accessible branch is available to summarize.</p>
-        <p className="text-xs text-prism-text-muted">Sync the repository or restore branch access, then refresh this page.</p>
-        <Button variant="outline" className="mt-2" onClick={() => router.push(`/repos/${repoId}/branches`)}>Open branches</Button>
-      </div>
-    );
+    // Only show "no branches" error if we have zero branches at all
+    // Otherwise, dashboard will load in degraded mode
+    const hasBranches = branches && branches.length > 0;
+    
+    if (!hasBranches) {
+      return (
+        <div className="mx-auto max-w-7xl space-y-3 px-4 py-8">
+          <GitBranch className="h-5 w-5 text-prism-mint" />
+          <p className="text-sm text-slate-300">No accessible branch is available to summarize.</p>
+          <p className="text-xs text-prism-text-muted">Sync the repository or restore branch access, then refresh this page.</p>
+          <Button variant="outline" className="mt-2" onClick={() => router.push(`/repos/${repoId}/branches`)}>Open branches</Button>
+        </div>
+      );
+    }
+    
+    // If we have branches but none selected, pick the first one (even if pending)
+    const firstBranch = branches[0];
+    if (firstBranch) {
+      void selectBranch(firstBranch.name);
+      return null; // Will re-render with selected branch
+    }
   }
 
   if (error || !overview) {

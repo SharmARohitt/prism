@@ -1,11 +1,23 @@
 import type { BranchInfo } from "./api";
 
 export function isUsableBranch(branch: BranchInfo | null | undefined): branch is BranchInfo {
+  // A branch is usable if it's not deleted. Pending branches are still usable - they just show analysis status
+  return Boolean(branch && !branch.is_deleted);
+}
+
+export function isFullyAccessibleBranch(branch: BranchInfo | null | undefined): branch is BranchInfo {
+  // Fully accessible means no errors and analysis is current
   return Boolean(branch && branch.is_accessible && !branch.is_deleted);
 }
 
 export function accessibleBranches(branches: BranchInfo[]): BranchInfo[] {
+  // Return usable branches (includes pending ones for dashboard display)
   return branches.filter(isUsableBranch);
+}
+
+export function fullyAccessibleBranches(branches: BranchInfo[]): BranchInfo[] {
+  // Return only fully accessible branches (excludes pending/error branches)
+  return branches.filter(isFullyAccessibleBranch);
 }
 
 export function orderedBranches(branches: BranchInfo[], selectedBranch: string | null): BranchInfo[] {
@@ -20,9 +32,10 @@ export function branchOptionLabel(branch: BranchInfo, selectedBranch: string | n
   const labels = [branch.name];
   if (branch.name === selectedBranch) labels.push("current");
   if (branch.is_default) labels.push("default branch");
-  if (!isUsableBranch(branch)) labels.push("inaccessible");
+  if (!branch.is_accessible) labels.push("analysis pending");
+  if (branch.is_deleted) labels.push("deleted");
   if (branch.roles.includes("production")) labels.push("production");
-  if (!branch.analysis_current) labels.push("analysis pending");
+  if (!branch.analysis_current) labels.push("changes detected");
   return labels.join(" · ");
 }
 

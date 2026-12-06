@@ -16,7 +16,7 @@ export default function RootLayout({
     <html lang="en" className="dark">
       <body className="min-h-screen bg-[#07090c] text-foreground antialiased">
         <AppBackground />
-        <main className="relative">{children}</main>
+        <main className="relative z-10 min-h-screen">{children}</main>
       </body>
     </html>
   );

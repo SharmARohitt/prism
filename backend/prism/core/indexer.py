@@ -40,6 +40,7 @@ try:
         "ruby": "tree_sitter_ruby",
         "c": "tree_sitter_c",
         "cpp": "tree_sitter_cpp",
+        "csharp": "tree_sitter_c_sharp",
         "shell": "tree_sitter_bash",
     }
 
@@ -51,6 +52,27 @@ try:
 
 except ImportError:
     logger.warning("tree_sitter_not_available", message="Tree-sitter package not found")
+
+# Languages expected to yield AST symbols/relationships when parsed.
+CODE_LANGUAGES = {
+    "python",
+    "javascript",
+    "typescript",
+    "java",
+    "go",
+    "rust",
+    "ruby",
+    "c",
+    "cpp",
+    "csharp",
+    "php",
+    "shell",
+}
+
+
+def is_parser_available(lang_name: str, file_path: str | None = None) -> bool:
+    """Return True if a Tree-sitter parser is loaded for the given language."""
+    return _get_parser_for_language(lang_name, file_path=file_path) is not None
 
 
 def _get_parser_for_language(lang_name: str, file_path: str | None = None) -> Any | None:
@@ -96,16 +118,34 @@ def _get_parser_for_language(lang_name: str, file_path: str | None = None) -> An
         return None
 
     try:
-        # Each language package exposes a `language()` function
+        # Each language package exposes a `language()` or `language_<lang>()` function
         from tree_sitter import Language, Parser
-        if hasattr(module, "language"):
-            lang = Language(module.language())
-        elif hasattr(module, "language_python"):
-            lang = Language(module.language_python())
-        else:
+        
+        # Try multiple naming patterns for language function
+        lang_obj = None
+        for func_name in [
+            "language",
+            f"language_{ts_name}",  # e.g. language_csharp, language_python
+            "language_python",  # legacy fallback
+        ]:
+            if hasattr(module, func_name):
+                try:
+                    func = getattr(module, func_name)
+                    lang_obj = Language(func())
+                    break
+                except Exception:
+                    continue
+        
+        if lang_obj is None:
+            logger.debug(
+                "parser_no_language_function",
+                language=lang_name,
+                available_attrs=dir(module)[:10],  # Log first 10 attributes for debugging
+            )
             return None
+        
         parser = Parser()
-        parser.language = lang
+        parser.language = lang_obj
         return parser
     except Exception as e:
         logger.debug("parser_setup_failed", language=lang_name, error=str(e))
@@ -123,12 +163,40 @@ SYMBOL_NODE_TYPES = {
     "method_declaration": SymbolType.METHOD,
     "class_definition": SymbolType.CLASS,
     "class_declaration": SymbolType.CLASS,
+    "struct_declaration": SymbolType.CLASS,
+    "record_declaration": SymbolType.CLASS,
+    "enum_declaration": SymbolType.CLASS,
     "interface_declaration": SymbolType.INTERFACE,
+    "namespace_declaration": SymbolType.MODULE,
+    "file_scoped_namespace_declaration": SymbolType.MODULE,
+    "local_function_statement": SymbolType.FUNCTION,
+    "delegate_declaration": SymbolType.FUNCTION,
+    "constructor_declaration": SymbolType.METHOD,
     "decorator_definition": SymbolType.FUNCTION,
     "arrow_function": SymbolType.FUNCTION,
     "generator_function_declaration": SymbolType.FUNCTION,
     "export_statement": SymbolType.MODULE,
     "lexical_declaration": SymbolType.VARIABLE,
+    "property_declaration": SymbolType.VARIABLE,
+}
+
+CONTAINER_NODE_TYPES = {
+    "class_definition",
+    "class_declaration",
+    "struct_declaration",
+    "record_declaration",
+    "interface_declaration",
+    "enum_declaration",
+    "namespace_declaration",
+    "file_scoped_namespace_declaration",
+}
+
+CLASS_CONTEXT_NODE_TYPES = {
+    "class_definition",
+    "class_declaration",
+    "struct_declaration",
+    "record_declaration",
+    "interface_declaration",
 }
 
 IMPORT_NODE_TYPES = {
@@ -136,6 +204,7 @@ IMPORT_NODE_TYPES = {
     "import_declaration",
     "import_from_statement",
     "use_statement",
+    "using_directive",
     "package_declaration",
 }
 
@@ -143,6 +212,7 @@ CALL_NODE_TYPES = {
     "call",
     "call_expression",
     "invocation",
+    "invocation_expression",
 }
 
 # Security-sensitive keywords for risk detection
@@ -173,6 +243,7 @@ class IndexedSymbol:
     content_hash: str
     docstring: str | None
     file_path: str
+    parent_symbol: str | None = None
 
 
 @dataclass
@@ -198,6 +269,9 @@ class IndexedFile:
     symbols: list[IndexedSymbol] = field(default_factory=list)
     relationships: list[IndexedRelationship] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    parser_available: bool = True
+    unsupported_reason: str | None = None
 
 
 @dataclass
@@ -206,6 +280,8 @@ class IndexResult:
     total_symbols: int = 0
     total_relationships: int = 0
     unsupported: list[str] = field(default_factory=list)
+    unsupported_languages: dict[str, int] = field(default_factory=dict)
+    code_files_processed: int = 0
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -215,12 +291,8 @@ class IndexResult:
 
 def _extract_name(node: Any) -> str | None:
     """Extract a human-readable name from a tree-sitter node."""
-    # Look for identifier children
-    for child in node.children:
-        if hasattr(child, "type") and child.type in ("identifier", "property_identifier", "type_identifier"):
-            if hasattr(child, "text"):
-                return child.text.decode("utf-8", errors="replace")
-    # Look in named fields
+    # Prefer named AST fields first (critical for C# typed methods/properties where
+    # the return/property type may precede the member name as an identifier).
     for field_name in ("name", "function_name", "class_name"):
         try:
             child = node.child_by_field_name(field_name)
@@ -228,6 +300,17 @@ def _extract_name(node: Any) -> str | None:
                 return child.text.decode("utf-8", errors="replace")
         except Exception:
             pass
+    # Fall back to direct identifier children
+    for child in node.children:
+        if hasattr(child, "type") and child.type in (
+            "identifier",
+            "property_identifier",
+            "type_identifier",
+            "qualified_name",
+            "generic_name",
+        ):
+            if hasattr(child, "text"):
+                return child.text.decode("utf-8", errors="replace")
     return None
 
 
@@ -256,7 +339,7 @@ def _extract_calls(node: Any, source_bytes: bytes, file_path: str) -> list[Index
 
     def _walk(n: Any):
         if hasattr(n, "type") and n.type in CALL_NODE_TYPES:
-            func_name = _extract_name(n) or _get_name_from_call(n, source_bytes)
+            func_name = _get_name_from_call(n, source_bytes) or _extract_name(n)
             if func_name:
                 relationships.append(IndexedRelationship(
                     source_symbol=None,
@@ -286,9 +369,16 @@ def _get_name_from_call(node: Any, source_bytes: bytes) -> str | None:
                 return child.text.decode("utf-8", errors="replace")
         except Exception:
             pass
-    # First identifier child
+    # First identifier / member expression child
     for child in getattr(node, "children", []):
-        if hasattr(child, "type") and child.type in ("identifier", "attribute", "member_expression"):
+        if hasattr(child, "type") and child.type in (
+            "identifier",
+            "attribute",
+            "member_expression",
+            "member_access_expression",
+            "generic_name",
+            "qualified_name",
+        ):
             return _get_text(child, source_bytes)
     return None
 
@@ -298,8 +388,7 @@ def _extract_imports(node: Any, source_bytes: bytes, file_path: str) -> list[Ind
     relationships: list[IndexedRelationship] = []
     text = _get_text(node, source_bytes)
 
-    # Simple regex-like extraction of imported names
-    # This is intentionally conservative — we don't want false relationships
+    # Conservative syntax-backed extraction of imported module/namespace names
     lines = text.split("\n")
     for i, line in enumerate(lines):
         line = line.strip()
@@ -307,9 +396,9 @@ def _extract_imports(node: Any, source_bytes: bytes, file_path: str) -> list[Ind
         # JS/TS: import { X } from Y / import X from Y / const X = require(Y)
         # Go: import "X"
         # Java: import X.Y
+        # C#: using X.Y; / using static X.Y; / using Alias = X.Y;
         target = None
         if line.startswith("from ") or line.startswith("import ") or line.startswith("require"):
-            # Extract module/package path
             for sep in ("from ", "import ", "require("):
                 if sep in line:
                     parts = line.split(sep)
@@ -317,8 +406,14 @@ def _extract_imports(node: Any, source_bytes: bytes, file_path: str) -> list[Ind
                         target = parts[-1].strip().strip("\"'();")
                         break
             if not target:
-                # Just take the whole line as the import target
                 target = line
+        elif line.startswith("using "):
+            cleaned = line[6:].rstrip(";").strip()
+            if cleaned.startswith("static "):
+                cleaned = cleaned[7:].strip()
+            if "=" in cleaned:
+                cleaned = cleaned.split("=", 1)[-1].strip()
+            target = cleaned.strip("\"'") or None
         elif line.startswith("use "):
             target = line[4:].strip().strip(";\"'")
 
@@ -334,6 +429,45 @@ def _extract_imports(node: Any, source_bytes: bytes, file_path: str) -> list[Ind
                 evidence=f"Import syntax at {file_path}:{node.start_point[0] + i + 1 if hasattr(node, 'start_point') else i + 1}",
             ))
 
+    return relationships
+
+
+def _extract_base_relations(
+    node: Any,
+    source_bytes: bytes,
+    file_path: str,
+    symbol_name: str,
+) -> list[IndexedRelationship]:
+    """Extract inheritance/interface implementation relationships from a C#-style base_list."""
+    relationships: list[IndexedRelationship] = []
+    for child in getattr(node, "children", []):
+        if getattr(child, "type", None) != "base_list":
+            continue
+        for item in getattr(child, "children", []):
+            item_type = getattr(item, "type", None)
+            if item_type in (
+                "identifier",
+                "qualified_name",
+                "generic_name",
+                "simple_base_type",
+                "primary_constructor_base_type",
+                "type_identifier",
+            ):
+                target = _get_text(item, source_bytes).strip()
+                if "(" in target and item_type == "primary_constructor_base_type":
+                    target = target.split("(", 1)[0].strip()
+                if target:
+                    line_no = item.start_point[0] + 1 if hasattr(item, "start_point") else 1
+                    relationships.append(IndexedRelationship(
+                        source_symbol=symbol_name,
+                        target_symbol=target,
+                        source_file_path=file_path,
+                        target_file_path=None,
+                        relation_type=RelationType.IMPLEMENTS,
+                        certainty=RelationCertainty.INFERRED,
+                        line_number=line_no,
+                        evidence=f"Base/interface declaration at {file_path}:{line_no}",
+                    ))
     return relationships
 
 
@@ -385,16 +519,36 @@ class CodeIndexer:
         parser = _get_parser_for_language(lang, file_path=file_path)
         if parser is None:
             indexed.is_supported = False
+            indexed.parser_available = False
+            if lang in CODE_LANGUAGES:
+                indexed.unsupported_reason = f"Tree-sitter parser for '{lang}' is not installed"
             return indexed
 
         try:
             source_bytes = content.encode("utf-8")
             tree = parser.parse(source_bytes)
             root = tree.root_node
+            
+            # TypeScript/TSX files often have advanced features that tree-sitter doesn't fully parse
+            # Treat parse errors as non-critical warnings for these files
+            is_typescript_family = file_path.lower().endswith(('.ts', '.tsx', '.test.ts', '.spec.ts'))
+            is_test_file = any(test_suffix in file_path.lower() for test_suffix in ['.test.', '.spec.'])
+            
             if getattr(root, "has_error", False):
-                raise ValueError("Tree-sitter reported syntax errors in the source")
+                if is_typescript_family or is_test_file:
+                    # TypeScript/TSX and test files often have syntax that tree-sitter doesn't fully parse
+                    # but they're not critical to repo intelligence, so just log and continue
+                    # We extract best-effort symbols from valid portions of the AST
+                    logger.info("parse_warning_typescript_family", file=file_path)
+                    indexed.warnings.append(f"Tree-sitter parse warning (extracting best-effort symbols): {file_path}")
+                else:
+                    # For shell scripts and other languages, extract best-effort symbols anyway
+                    # Tree-sitter bash parser may not support all modern bash features, but we can still extract what we can
+                    logger.warning("parse_error", file=file_path, error="Tree-sitter reported syntax errors, extracting best-effort symbols")
+                    indexed.warnings.append(f"Tree-sitter parse error (extracting best-effort symbols): {file_path}")
 
-            # Only publish symbols and relationships from a valid syntax tree.
+            # Extract symbols and relationships even if there are parse warnings
+            # (best-effort extraction from valid AST portions)
             self._walk_tree(root, source_bytes, file_path, indexed)
 
         except Exception as e:
@@ -413,16 +567,20 @@ class CodeIndexer:
         file_path: str,
         indexed: IndexedFile,
         in_class: bool = False,
+        scope_stack: tuple[str, ...] = (),
+        enclosing_symbol: str | None = None,
     ) -> None:
-        """Walk tree-sitter AST and extract symbols/relationships."""
+        """Walk tree-sitter AST once and extract symbols, calls, imports, and inheritance."""
         node_type = getattr(node, "type", None)
 
-        # Track class context for method detection
         new_in_class = in_class
-        if node_type == "class_definition" or node_type == "class_declaration":
+        if node_type in CLASS_CONTEXT_NODE_TYPES:
             new_in_class = True
         elif node_type in ("function_definition", "function_declaration") and not in_class:
             new_in_class = False
+
+        next_scope = scope_stack
+        next_enclosing_symbol = enclosing_symbol
 
         # Symbol detection
         if node_type in SYMBOL_NODE_TYPES:
@@ -436,14 +594,21 @@ class CodeIndexer:
                 sym_hash = hashlib.sha256(content_text.encode("utf-8")).hexdigest()
 
                 # In Python, methods are function_definition nodes inside a class.
-                # Adjust the symbol type if we're inside a class context.
                 sym_type = SYMBOL_NODE_TYPES[node_type]
                 if in_class and sym_type == SymbolType.FUNCTION:
                     sym_type = SymbolType.METHOD
 
+                parent_symbol = scope_stack[-1] if scope_stack else None
+                if scope_stack:
+                    qualified_name = f"{file_path}:{'.'.join((*scope_stack, name))}"
+                elif "." in name:
+                    qualified_name = f"{file_path}:{name}"
+                else:
+                    qualified_name = f"{file_path}:{name}"
+
                 sym = IndexedSymbol(
                     name=name,
-                    qualified_name=f"{file_path}:{name}" if "." not in name else name,
+                    qualified_name=qualified_name,
                     symbol_type=sym_type,
                     start_line=start_line,
                     end_line=end_line,
@@ -451,14 +616,34 @@ class CodeIndexer:
                     content_hash=sym_hash,
                     docstring=docstring,
                     file_path=file_path,
+                    parent_symbol=parent_symbol,
                 )
                 indexed.symbols.append(sym)
 
-                # Extract calls within this symbol's body
-                calls = _extract_calls(node, source_bytes, file_path)
-                for call in calls:
-                    call.source_symbol = name
-                    indexed.relationships.append(call)
+                if node_type in CLASS_CONTEXT_NODE_TYPES:
+                    indexed.relationships.extend(
+                        _extract_base_relations(node, source_bytes, file_path, name)
+                    )
+
+                next_enclosing_symbol = name
+                if node_type in CONTAINER_NODE_TYPES:
+                    next_scope = (*scope_stack, name)
+
+        # Call detection attributed to the innermost enclosing symbol
+        if node_type in CALL_NODE_TYPES:
+            func_name = _get_name_from_call(node, source_bytes) or _extract_name(node)
+            if func_name:
+                line_no = node.start_point[0] + 1 if hasattr(node, "start_point") else None
+                indexed.relationships.append(IndexedRelationship(
+                    source_symbol=enclosing_symbol,
+                    target_symbol=func_name,
+                    source_file_path=file_path,
+                    target_file_path=None,
+                    relation_type=RelationType.CALLS,
+                    certainty=RelationCertainty.INFERRED,
+                    line_number=line_no,
+                    evidence=f"Call syntax at {file_path}:{line_no if line_no is not None else '?'}",
+                ))
 
         # Import detection
         if node_type in IMPORT_NODE_TYPES:
@@ -468,7 +653,15 @@ class CodeIndexer:
         # Recurse
         if hasattr(node, "children"):
             for child in node.children:
-                self._walk_tree(child, source_bytes, file_path, indexed, new_in_class)
+                self._walk_tree(
+                    child,
+                    source_bytes,
+                    file_path,
+                    indexed,
+                    in_class=new_in_class,
+                    scope_stack=next_scope,
+                    enclosing_symbol=next_enclosing_symbol,
+                )
 
     def _extract_signature(self, node: Any, source_bytes: bytes) -> str | None:
         """Extract a function/method signature (first line or declaration)."""
@@ -522,6 +715,9 @@ class CodeIndexer:
                 logger.debug("reusing_index_entry", file=file_path)
                 continue
 
+            if lang in CODE_LANGUAGES:
+                result.code_files_processed += 1
+
             indexed_file = await self.index_file(file_path, content, mirror)
             result.files.append(indexed_file)
 
@@ -531,9 +727,19 @@ class CodeIndexer:
                 result.errors.extend(f"{file_path}: {error}" for error in indexed_file.errors)
             elif not indexed_file.is_supported:
                 result.unsupported.append(file_path)
+                if not indexed_file.parser_available and lang in CODE_LANGUAGES:
+                    result.unsupported_languages[lang] = result.unsupported_languages.get(lang, 0) + 1
 
             result.total_symbols += len(indexed_file.symbols)
             result.total_relationships += len(indexed_file.relationships)
+
+        if result.unsupported_languages:
+            missing_desc = ", ".join(
+                f"{lang} ({count} files)" for lang, count in sorted(result.unsupported_languages.items())
+            )
+            result.errors.append(
+                f"Parser unavailable for detected code languages: {missing_desc}"
+            )
 
         logger.info(
             "indexed_repository",
@@ -542,6 +748,7 @@ class CodeIndexer:
             symbols=result.total_symbols,
             relationships=result.total_relationships,
             unsupported=len(result.unsupported),
+            unsupported_languages=result.unsupported_languages,
             errors=len(result.errors),
         )
         return result

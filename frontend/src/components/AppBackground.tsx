@@ -1,53 +1,42 @@
 "use client";
 
-import { usePathname } from "next/navigation";
-import GradientASCII from "./GradientASCII";
+import Prism from "./Prism";
 
 /**
- * AppBackground — very subtle full-screen GradientASCII for inner pages.
- * Hidden on "/" (landing manages its own visual panel).
- * Sits under a mint/cyan ambient glow and a fine dot grid so the app feels
- * like an instrument panel without ever competing with the content.
+ * AppBackground — single shared Prism background for the homepage and all
+ * repository dashboard pages. Mounted once in the root layout behind UI.
  */
 export function AppBackground() {
-  const pathname = usePathname();
-
-  if (pathname === "/") return null;
-
   return (
-    <div className="pointer-events-none fixed inset-0 z-0" aria-hidden="true">
-      <div className="absolute inset-0" style={{ opacity: 0.11 }}>
-        <GradientASCII
-          colors={["#060b12", "#0c1828", "#112236", "#172d48"]}
-          shape="horizon"
-          characters=" .:-"
-          cellSize={22}
-          density={0.45}
-          glyphOpacity={0.5}
-          glow={0}
-          depthOfField={0}
-          flicker={0.03}
-          softness={0.85}
-          scale={1.5}
-          flow={0.2}
-          speed={0.3}
-          gradientOpacity={0.45}
-          grain={0.03}
-          variation={0}
-          mouseInteraction={false}
-          intro={false}
-          lightMode={false}
-        />
-      </div>
-      <div className="prism-page-ambient" />
-      <div className="prism-dotgrid" />
+    <div
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      aria-hidden="true"
+    >
       <div
         className="absolute inset-0"
         style={{
-          background:
-            "linear-gradient(180deg, rgba(6,8,11,0) 0%, rgba(6,8,11,0.45) 70%, rgba(6,8,11,0.92) 100%)",
+          opacity: 0.34,
+          mixBlendMode: "screen",
+          maskImage:
+            "radial-gradient(ellipse 88% 82% at 50% 42%, rgba(0,0,0,1) 20%, rgba(0,0,0,0.5) 62%, transparent 100%)",
+          WebkitMaskImage:
+            "radial-gradient(ellipse 88% 82% at 50% 42%, rgba(0,0,0,1) 20%, rgba(0,0,0,0.5) 62%, transparent 100%)",
         }}
-      />
+      >
+        <Prism
+          animationType="rotate"
+          timeScale={0.28}
+          height={3.6}
+          baseWidth={5.6}
+          scale={3.5}
+          hueShift={0}
+          colorFrequency={0.9}
+          saturation={1.1}
+          glow={0.85}
+          noise={0.015}
+          interactive={false}
+        />
+      </div>
     </div>
   );
 }

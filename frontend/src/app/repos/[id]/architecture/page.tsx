@@ -19,7 +19,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import { useRepository } from "@/components/RepositoryContext";
-import { ArchitectureGraph } from "@/components/graph/ArchitectureGraph";
+import { ArchitectureGraph, type ExternalGraphCommand } from "@/components/graph/ArchitectureGraph";
+import { RepoInsightsPanel } from "@/components/graph/RepoInsightsPanel";
+import type { RepoInsightsSummary } from "@/components/graph/repoModel";
 import { UnusedComponents } from "@/components/graph/UnusedComponents";
 import { api } from "@/lib/api";
 import { EVIDENCE_META, isCommitImpactGraph, type ArchGraphNode, type PathTraceResponse } from "@/lib/graphTypes";
@@ -36,6 +38,22 @@ export default function ArchitecturePage() {
   const commitSha = searchParams.get("commit") || undefined;
   const branchInfo = branches.find((item) => item.name === branch);
 
+  const [insights, setInsights] = useState<RepoInsightsSummary | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(true);
+  const [graphCommand, setGraphCommand] = useState<ExternalGraphCommand | null>(null);
+
+  const handleInsightsChange = useCallback(
+    (next: RepoInsightsSummary | null, isLoading: boolean) => {
+      setInsights(next);
+      setInsightsLoading(isLoading);
+    },
+    [],
+  );
+
+  const triggerGraphCommand = useCallback((type: "module" | "file", target: string) => {
+    setGraphCommand({ nonce: Date.now() + Math.random(), type, target });
+  }, []);
+
   const openView = (sha?: string) => {
     const query = new URLSearchParams(searchParams.toString());
     if (sha) query.set("commit", sha);
@@ -49,8 +67,8 @@ export default function ArchitecturePage() {
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
       <PageHeader
         eyebrow="Code architecture"
-        title={commitSha ? "What this commit touched" : "How this branch fits together"}
-        description="Explore real files, code parts, and evidence-backed links in one analyzed snapshot. Open any part to inspect its source."
+        title={commitSha ? "What this commit touched" : "Interactive repository universe"}
+        description="Explore folders, files, classes, functions, and verified dependencies in one analyzed snapshot. Click any bubble to trace its links or drill into internal symbols."
         meta={
           <>
             <span className="prism-chip"><GitBranch className="h-3 w-3 text-prism-mint" />{branch || (repositoryLoading ? "Loading branch…" : "No accessible branch")}</span>
@@ -78,6 +96,13 @@ export default function ArchitecturePage() {
         <p className="rounded-lg border border-prism-danger/25 bg-prism-danger/[0.06] px-3 py-2 text-xs text-prism-danger">{repositoryError}</p>
       )}
 
+      <RepoInsightsPanel
+        insights={insights}
+        loading={insightsLoading}
+        onFocusModule={(modulePath) => triggerGraphCommand("module", modulePath)}
+        onSelectFile={(fileId) => triggerGraphCommand("file", fileId)}
+      />
+
       <Card className="overflow-hidden">
         <CardContent className="p-3 sm:p-4">
           <ArchitectureGraph
@@ -85,7 +110,9 @@ export default function ArchitecturePage() {
             repoName={repo?.full_name ?? ""}
             branch={branch}
             commitSha={commitSha}
-            className="h-[680px] w-full"
+            className="h-[720px] w-full"
+            onInsightsChange={handleInsightsChange}
+            externalCommand={graphCommand}
           />
         </CardContent>
       </Card>

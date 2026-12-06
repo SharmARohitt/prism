@@ -54,10 +54,49 @@ export function GraphLegend() {
           className="px-3 py-2.5 space-y-2.5 overflow-y-auto no-scrollbar"
           style={{ scrollbarWidth: "thin" }}
         >
-          {/* Node Types */}
+          {/* Bubble Sizing Strategy */}
           <div>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
-              Node Types
+              Sizing Strategy
+            </p>
+            <p className="text-[10px] leading-relaxed text-slate-400">
+              Module size reflects file &amp; symbol volume. File bubble diameter scales with
+              √(indexed symbols) + connection count.
+            </p>
+          </div>
+
+          {/* File Categories */}
+          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+            <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
+              File Types
+            </p>
+            <div className="space-y-1">
+              {(
+                [
+                  { label: "Python (.py)", color: "#38bdf8" },
+                  { label: "TypeScript (.ts)", color: "#60a5fa" },
+                  { label: "React / UI (.tsx/.jsx)", color: "#5eead4" },
+                  { label: "JavaScript (.js)", color: "#fbbf24" },
+                  { label: "Tests", color: "#84cc16" },
+                  { label: "Config / JSON / YAML", color: "#a78bfa" },
+                  { label: "Database / SQL", color: "#fb923c" },
+                ] as const
+              ).map((item) => (
+                <div key={item.label} className="flex items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0 border"
+                    style={{ backgroundColor: `${item.color}33`, borderColor: item.color }}
+                  />
+                  <span className="text-[11px] text-slate-400">{item.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Node Types */}
+          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+            <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
+              Symbol Types
             </p>
             <div className="space-y-1">
               {(

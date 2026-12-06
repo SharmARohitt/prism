@@ -37,6 +37,10 @@ from prism.logging_config import get_logger
 
 logger = get_logger("prism.git")
 
+# File size limits to prevent OOM and resource exhaustion
+MAX_BLOB_SIZE_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_PATCH_SIZE_CHARS = 500_000  # ~500KB for patch text
+
 _T = TypeVar("_T")
 
 _PROXY_ENV_VARS = (
@@ -284,7 +288,14 @@ def _pinned_ssh_command(command: str, target: GitConnectionTarget) -> str:
 def is_valid_ref_name(name: str) -> bool:
     if not name or name.startswith("-") or len(name) > 255:
         return False
+    # Disallow control characters and DEL
     if any(ord(char) < 32 or char == "\x7f" for char in name):
+        return False
+    # Disallow newlines, null bytes, and git config injection chars
+    if any(c in name for c in ['\n', '\r', '\0', '\\', ';', '`', '$', '(', ')', '&', '|']):
+        return False
+    # Disallow git internal paths
+    if name in ['config', 'objects', 'refs', 'HEAD', 'hooks', 'info', '.git']:
         return False
     return not (
         ".." in name
@@ -581,8 +592,27 @@ class GitMirror:
         if self._repo is None:
             if not self.exists:
                 self._init_mirror()
+            else:
+                self._validate_mirror()
             self._repo = Repo(str(self.mirror_dir))
         return self._repo
+
+    def _validate_mirror(self) -> None:
+        """Ensure mirror exists and is in a valid state before reusing."""
+        try:
+            git_dir = self.mirror_dir / ".git"
+            if not git_dir.exists():
+                raise ValueError("Mirror .git directory missing")
+            
+            head_file = git_dir / "HEAD"
+            if not head_file.exists() or not head_file.read_text(errors='ignore').strip():
+                raise ValueError("Mirror HEAD invalid or empty")
+            
+            logger.info("mirror_validated", repo_id=self.repo_id)
+        except Exception as exc:
+            logger.error("mirror_validation_failed", repo_id=self.repo_id, error=str(exc))
+            self._remove_partial()
+            raise
 
     def _init_mirror(self) -> None:
         """Clone every remote branch with full history into the persistent mirror.
@@ -623,17 +653,23 @@ class GitMirror:
                 return
             except Exception as exc:  # noqa: BLE001 — retry any clone failure
                 last_error = exc
+                error_type = type(exc).__name__
                 logger.warning(
                     "clone_attempt_failed",
                     repo_id=self.repo_id,
                     attempt=attempt,
+                    error_type=error_type,
                     error=str(exc)[:200],
                 )
                 self._repo = None
                 if attempt == 1:
                     continue
-                # Both attempts failed — leave no partial state behind.
+                # Both attempts failed — leave no partial state behind and log specific error
                 self._remove_partial()
+                if isinstance(exc, PermissionError):
+                    logger.error("clone_permission_denied", repo_id=self.repo_id, path=str(self.mirror_dir))
+                elif isinstance(exc, OSError):
+                    logger.error("clone_filesystem_error", repo_id=self.repo_id, error=str(exc))
         raise last_error  # type: ignore[misc]
 
     def _remove_partial(self) -> None:
@@ -735,6 +771,43 @@ class GitMirror:
 
         return await self._run_blocking(_read)
 
+    def _fallback_local_default_branch(self, repo: Repo) -> str | None:
+        """Resolve default branch from local mirror refs when remote HEAD probe fails."""
+        try:
+            sym = repo.git.symbolic_ref("refs/remotes/origin/HEAD").strip()
+            if sym.startswith("refs/remotes/origin/"):
+                candidate = sym[len("refs/remotes/origin/"):]
+                try:
+                    repo.commit(f"refs/remotes/origin/{candidate}")
+                    return candidate
+                except (git.BadName, git.GitCommandError, ValueError):
+                    pass
+        except git.GitCommandError:
+            pass
+
+        available: list[str] = []
+        for namespace in ("refs/remotes/origin", "refs/heads"):
+            try:
+                raw = repo.git.for_each_ref(namespace, format="%(refname)")
+            except git.GitCommandError:
+                continue
+            prefix = namespace + "/"
+            for line in raw.splitlines():
+                ref_name = line.strip()
+                if not ref_name or ref_name == "refs/remotes/origin/HEAD":
+                    continue
+                if ref_name.startswith(prefix):
+                    available.append(ref_name[len(prefix):])
+            if available:
+                break
+
+        if not available:
+            return None
+        for preferred in ("main", "master", "develop", "trunk"):
+            if preferred in available:
+                return preferred
+        return sorted(available)[0]
+
     def _read_default_branch(self, repo: Repo) -> str | None:
         # This is a separate network operation from fetch/clone and therefore
         # gets its own validation, DNS result, and transport pin.
@@ -745,11 +818,11 @@ class GitMirror:
             )
         except git.GitCommandError:
             # Keep branch enumeration usable when only the HEAD probe fails.
-            return None
+            return self._fallback_local_default_branch(repo)
 
         remote_ref = _default_ref_from_ls_remote(output)
         if not remote_ref:
-            return None
+            return self._fallback_local_default_branch(repo)
         branch = remote_ref[len("refs/heads/"):]
         local_ref = f"refs/remotes/origin/{branch}"
         try:
@@ -758,7 +831,7 @@ class GitMirror:
             repo.commit(local_ref)
             repo.git.symbolic_ref("refs/remotes/origin/HEAD", local_ref)
         except (git.BadName, git.GitCommandError, ValueError):
-            return None
+            return self._fallback_local_default_branch(repo)
         return branch
 
     async def get_default_branch(self) -> str | None:
@@ -771,92 +844,65 @@ class GitMirror:
         self,
         known_counts: dict[str, tuple[str | None, int]] | None = None,
     ) -> BranchDiscovery:
-        """Enumerate accessible remote refs and report branches that cannot be read.
-        
-        Optimization (Phase 1): Batch commit counts via a single git command instead of
-        per-branch rev-list calls. For a 50-branch repo: 1 call vs. 50 calls → ~20-50x speedup.
-        """
+        """Enumerate accessible remote refs and report branches that cannot be read."""
         def _read() -> BranchDiscovery:
             repo = self._get_repo()
-            discovery = BranchDiscovery(
-                default_branch=self._read_default_branch(repo)
-            )
-            
-            # Collect all refs first
-            refs_to_discover = []
-            for ref in sorted(repo.remotes.origin.refs, key=lambda item: item.remote_head):
-                if ref.remote_head in ("HEAD", ""):
+            default_branch = self._read_default_branch(repo)
+
+            # Collect ref specs safely from refs/remotes/origin (falling back to refs/heads).
+            ref_entries: list[tuple[str, str]] = []
+            for namespace in ("refs/remotes/origin", "refs/heads"):
+                try:
+                    raw_refs = repo.git.for_each_ref(
+                        namespace,
+                        format="%(refname)",
+                    )
+                except git.GitCommandError:
                     continue
-                refs_to_discover.append(ref)
-            
-            if not refs_to_discover:
-                return discovery
-            
-            # Batch fetch commit counts for all refs via a single git command
-            # git rev-list --count --all produces total; we need per-ref.
-            # Better: use git for-each-ref to fetch all at once, then parse into BranchRef
-            try:
-                # Fetch all branch refs with their shas and commit dates in one call
-                for_each_output = repo.git.for_each_ref(
-                    "refs/remotes/origin",
-                    format="%(refname:short)|%(objectname:short)|%(committerdate:iso8601)",
-                )
-                
-                ref_data = {}
-                for line in for_each_output.strip().split("\n"):
-                    if not line:
+                prefix = namespace + "/"
+                for line in raw_refs.splitlines():
+                    full_ref = line.strip()
+                    if not full_ref or full_ref == "refs/remotes/origin/HEAD":
                         continue
-                    parts = line.split("|", 2)
-                    if len(parts) >= 2:
-                        branch_name = parts[0]
-                        sha_short = parts[1]
-                        date = parts[2] if len(parts) > 2 else None
-                        ref_data[branch_name] = (sha_short, date)
-                
-                # Now count commits for each ref; still per-ref but refs are already loaded
-                for ref in refs_to_discover:
-                    name = ref.remote_head
-                    try:
-                        commit = ref.commit
-                        full_sha = commit.hexsha
-                        
-                        # Check if we have a cached count for this SHA
-                        known = (known_counts or {}).get(name)
-                        if known and known[0] == full_sha:
-                            count = known[1]
-                        else:
-                            # Count commits reachable from this ref
-                            count = int(repo.git.rev_list("--count", ref.name))
-                        
-                        discovery.branches.append(BranchRef(
-                            name=name,
-                            head_sha=full_sha,
-                            committed_at=commit.committed_datetime.isoformat() if commit.committed_datetime else None,
-                            commit_count=count,
-                        ))
-                    except Exception as exc:
-                        discovery.errors.append(f"{name}: {exc}")
-            except Exception as e:
-                # Fallback to original method if batch approach fails
-                logger.debug("batch_ref_discovery_failed", error=str(e))
-                for ref in refs_to_discover:
-                    try:
-                        commit = ref.commit
-                        known = (known_counts or {}).get(ref.remote_head)
-                        count = (
-                            known[1]
-                            if known and known[0] == commit.hexsha
-                            else int(repo.git.rev_list("--count", ref.name))
-                        )
-                        discovery.branches.append(BranchRef(
-                            name=ref.remote_head,
-                            head_sha=commit.hexsha,
-                            committed_at=commit.committed_datetime.isoformat() if commit.committed_datetime else None,
-                            commit_count=count,
-                        ))
-                    except Exception as exc:
-                        discovery.errors.append(f"{ref.remote_head}: {exc}")
-            
+                    if full_ref.startswith(prefix):
+                        short_name = full_ref[len(prefix):]
+                        if short_name and short_name != "HEAD":
+                            ref_entries.append((full_ref, short_name))
+                if ref_entries:
+                    break
+
+            ref_entries.sort(key=lambda item: item[1])
+            discovered_names = [name for _, name in ref_entries]
+            if not default_branch and discovered_names:
+                for preferred in ("main", "master", "develop", "trunk"):
+                    if preferred in discovered_names:
+                        default_branch = preferred
+                        break
+                if not default_branch:
+                    default_branch = discovered_names[0]
+
+            discovery = BranchDiscovery(default_branch=default_branch)
+            if not ref_entries:
+                return discovery
+
+            for full_ref, name in ref_entries:
+                try:
+                    commit = repo.commit(full_ref)
+                    full_sha = commit.hexsha
+                    known = (known_counts or {}).get(name)
+                    if known and known[0] == full_sha:
+                        count = known[1]
+                    else:
+                        count = int(repo.git.rev_list("--count", full_ref))
+                    discovery.branches.append(BranchRef(
+                        name=name,
+                        head_sha=full_sha,
+                        committed_at=commit.committed_datetime.isoformat() if commit.committed_datetime else None,
+                        commit_count=count,
+                    ))
+                except Exception as exc:
+                    discovery.errors.append(f"{name}: {exc}")
+
             return discovery
 
         return await self._run_blocking(_read)
@@ -1069,20 +1115,26 @@ class GitMirror:
             if status != "deleted":
                 try:
                     blob = head_commit.tree[file_path]
-                    content = blob.data_stream.read()
-                    content_hash = compute_content_hash(content)
-                except Exception:
-                    pass
+                    if blob.size and blob.size > MAX_BLOB_SIZE_BYTES:
+                        logger.warning("blob_too_large_in_diff", path=file_path, size=blob.size)
+                    else:
+                        content = blob.data_stream.read()
+                        content_hash = compute_content_hash(content)
+                except Exception as exc:
+                    logger.debug("diff_blob_read_failed", path=file_path, error=str(exc)[:100])
 
             old_content_hash = None
             old_lookup_path = diff_item.a_path or file_path
             if status in ("modified", "deleted", "renamed"):
                 try:
                     blob = base_commit.tree[old_lookup_path]
-                    content = blob.data_stream.read()
-                    old_content_hash = compute_content_hash(content)
-                except Exception:
-                    pass
+                    if blob.size and blob.size > MAX_BLOB_SIZE_BYTES:
+                        logger.warning("blob_too_large_in_diff", path=old_lookup_path, size=blob.size)
+                    else:
+                        content = blob.data_stream.read()
+                        old_content_hash = compute_content_hash(content)
+                except Exception as exc:
+                    logger.debug("diff_old_blob_read_failed", path=old_lookup_path, error=str(exc)[:100])
 
             result.changed_files.append(ChangedFile(
                 path=file_path,
@@ -1205,7 +1257,7 @@ class GitMirror:
                 # Guard against memory exhaustion on huge blobs (e.g. vendored
                 # binaries, model weights, lockfiles in the millions of lines).
                 # 5 MiB of text is more than any explanation needs.
-                if blob.size and blob.size > 5 * 1024 * 1024:
+                if blob.size and blob.size > MAX_BLOB_SIZE_BYTES:
                     return None
                 return blob.data_stream.read().decode("utf-8", errors="replace")
             except Exception:
@@ -1236,6 +1288,10 @@ class GitMirror:
             for blob in blobs:
                 if blob.type != "blob":
                     continue
+                # Apply blob size limit to prevent OOM
+                if blob.size and blob.size > MAX_BLOB_SIZE_BYTES:
+                    logger.warning("blob_too_large_in_hashing", path=str(blob.path), size=blob.size)
+                    continue
                 path = str(blob.path)
                 if not is_safe_file_path(str(self.mirror_dir), path):
                     raise ValueError("Invalid repository file path")
@@ -1245,7 +1301,7 @@ class GitMirror:
         return await self._run_blocking(_read)
 
     async def get_changed_paths(self, base_sha: str, head_sha: str) -> list[str]:
-        """List exact tree changes without reading unchanged file contents."""
+        """List exact tree changes (including both sides of renames) without reading unchanged blobs."""
         def _read() -> list[str]:
             output = self._get_repo().git.diff(
                 "--name-only",
@@ -1254,6 +1310,40 @@ class GitMirror:
                 f"{base_sha}..{head_sha}",
             )
             return [path for path in output.split("\x00") if path]
+
+        return await self._run_blocking(_read)
+
+    async def get_tree_sha(self, commit_sha: str) -> str:
+        """Return the canonical Git tree object SHA for a commit."""
+        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", commit_sha):
+            raise ValueError("Invalid commit SHA")
+
+        def _read() -> str:
+            return self._get_repo().commit(commit_sha).tree.hexsha
+
+        return await self._run_blocking(_read)
+
+    async def get_tree_blob_shas(self, commit_sha: str) -> dict[str, str]:
+        """Return a mapping of safe repository path -> Git blob SHA via git ls-tree."""
+        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", commit_sha):
+            raise ValueError("Invalid commit SHA")
+
+        def _read() -> dict[str, str]:
+            repo = self._get_repo()
+            commit = repo.commit(commit_sha)
+            output = repo.git.ls_tree("-r", "-z", commit.hexsha)
+            blobs: dict[str, str] = {}
+            for record in output.split("\x00"):
+                metadata, sep, path = record.partition("\t")
+                if not sep or not path:
+                    continue
+                fields = metadata.split()
+                if len(fields) != 3 or fields[1] != "blob":
+                    continue
+                if not is_safe_file_path(str(self.mirror_dir), path):
+                    continue
+                blobs[path] = fields[2]
+            return blobs
 
         return await self._run_blocking(_read)
 

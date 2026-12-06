@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
-import type { NodeDetails, NodeRelationship } from "@/lib/graphTypes";
+import type { ArchGraphNode, NodeDetails, NodeRelationship } from "@/lib/graphTypes";
 import { NODE_TYPE_META, EDGE_TYPE_META, EVIDENCE_META } from "@/lib/graphTypes";
 import { buildCommitSourceHref, canOpenSourcePath, normalizeSourceRange } from "@/lib/sourceLinks";
 import { cn } from "@/lib/utils";
@@ -28,11 +28,15 @@ interface NodeDetailsPanelProps {
   branch?: string;
   commitSha?: string;
   requestedCommitSha?: string;
+  fileSymbols?: ArchGraphNode[];
+  moduleFiles?: ArchGraphNode[];
+  onExpandFile?: (filePath: string) => void;
+  onFocusModule?: (modulePath: string) => void;
   onClose: () => void;
   onNavigate: (nodeId: string) => void;
 }
 
-type PanelTab = "simple" | "technical" | "evidence";
+type PanelTab = "simple" | "structure" | "technical" | "evidence";
 
 export function NodeDetailsPanel({
   repoId,
@@ -40,6 +44,10 @@ export function NodeDetailsPanel({
   branch,
   commitSha,
   requestedCommitSha,
+  fileSymbols = [],
+  moduleFiles = [],
+  onExpandFile,
+  onFocusModule,
   onClose,
   onNavigate,
 }: NodeDetailsPanelProps) {
@@ -82,10 +90,11 @@ export function NodeDetailsPanel({
   const typeMeta = details
     ? (NODE_TYPE_META[details.type] ?? NODE_TYPE_META["file"])
     : null;
+  const showStructureTab = details?.type === "file" || details?.type === "module";
 
   return (
     <div
-      className="absolute right-0 top-0 h-full w-80 z-20 flex flex-col border-l overflow-hidden"
+      className="absolute right-0 top-0 h-full w-80 sm:w-96 z-20 flex flex-col border-l overflow-hidden"
       style={{
         backgroundColor: "#090d12",
         borderColor: "#1a1f28",
@@ -142,7 +151,11 @@ export function NodeDetailsPanel({
             className="flex border-b shrink-0"
             style={{ borderColor: "#1a1f28" }}
           >
-            {(["simple", "technical", "evidence"] as PanelTab[]).map((t) => (
+            {(
+              showStructureTab
+                ? (["simple", "structure", "technical", "evidence"] as PanelTab[])
+                : (["simple", "technical", "evidence"] as PanelTab[])
+            ).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -153,15 +166,50 @@ export function NodeDetailsPanel({
                     : "text-slate-500 hover:text-slate-300",
                 )}
               >
-                {t === "simple" ? "Explain" : t === "technical" ? "Technical" : "Evidence"}
+                {t === "simple"
+                  ? "Explain"
+                  : t === "structure"
+                    ? details.type === "file"
+                      ? `Parts (${fileSymbols.length})`
+                      : `Files (${moduleFiles.length})`
+                    : t === "technical"
+                      ? "Technical"
+                      : "Evidence"}
               </button>
             ))}
           </div>
 
           {/* Scrollable body */}
           <div className="flex-1 overflow-y-auto no-scrollbar">
-            {tab === "simple" && <SimpleTab details={details} onNavigate={onNavigate} />}
-            {tab === "technical" && <TechnicalTab details={details} repoId={repoId} sourceSha={sourceSha} branch={branch ?? details.branch?.name} onNavigate={onNavigate} />}
+            {tab === "simple" && (
+              <SimpleTab
+                details={details}
+                fileSymbolsCount={fileSymbols.length}
+                onExpandFile={onExpandFile}
+                onFocusModule={onFocusModule}
+                onOpenStructure={() => setTab("structure")}
+                onNavigate={onNavigate}
+              />
+            )}
+            {tab === "structure" && (
+              <StructureTab
+                details={details}
+                fileSymbols={fileSymbols}
+                moduleFiles={moduleFiles}
+                onExpandFile={onExpandFile}
+                onFocusModule={onFocusModule}
+                onNavigate={onNavigate}
+              />
+            )}
+            {tab === "technical" && (
+              <TechnicalTab
+                details={details}
+                repoId={repoId}
+                sourceSha={sourceSha}
+                branch={branch ?? details.branch?.name}
+                onNavigate={onNavigate}
+              />
+            )}
             {tab === "evidence" && <EvidenceTab details={details} requestedCommitSha={requestedCommitSha} />}
           </div>
         </>
@@ -174,19 +222,28 @@ export function NodeDetailsPanel({
 
 function SimpleTab({
   details,
+  fileSymbolsCount,
+  onExpandFile,
+  onFocusModule,
+  onOpenStructure,
   onNavigate,
 }: {
   details: NodeDetails;
+  fileSymbolsCount: number;
+  onExpandFile?: (filePath: string) => void;
+  onFocusModule?: (modulePath: string) => void;
+  onOpenStructure: () => void;
   onNavigate: (id: string) => void;
 }) {
   const typeMeta = NODE_TYPE_META[details.type] ?? NODE_TYPE_META["file"];
+  void onNavigate;
 
   return (
     <div className="p-4 space-y-4 text-sm">
       {/* What is this */}
       <Section icon={<Info className="h-3.5 w-3.5" />} title="What is this?">
         <p className="text-slate-300 leading-relaxed">{details.plain_english}</p>
-        <div className="flex items-center gap-2 mt-2">
+        <div className="flex flex-wrap items-center gap-2 mt-2">
           <Badge
             style={{
               backgroundColor: `${typeMeta.color}20`,
@@ -203,6 +260,39 @@ function SimpleTab({
             </Badge>
           )}
         </div>
+        {details.type === "file" && details.file_path && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {onExpandFile && (
+              <button
+                type="button"
+                onClick={() => onExpandFile(details.file_path!)}
+                className="rounded-md border border-teal-400/35 bg-teal-400/10 px-2.5 py-1 text-[11px] font-medium text-teal-300 transition-colors hover:bg-teal-400/20"
+              >
+                Inspect internals in graph ({fileSymbolsCount})
+              </button>
+            )}
+            {fileSymbolsCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenStructure}
+                className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-white/20"
+              >
+                View classes &amp; functions
+              </button>
+            )}
+          </div>
+        )}
+        {details.type === "module" && details.module && onFocusModule && (
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => onFocusModule(details.module!)}
+              className="rounded-md border border-teal-400/35 bg-teal-400/10 px-2.5 py-1 text-[11px] font-medium text-teal-300 transition-colors hover:bg-teal-400/20"
+            >
+              Focus this module in graph
+            </button>
+          </div>
+        )}
       </Section>
 
       {/* What uses it */}
@@ -265,6 +355,229 @@ function SimpleTab({
         <p className="text-slate-400 leading-relaxed text-xs">{details.impact}</p>
       </Section>
     </div>
+  );
+}
+
+/* ── Level 4 Structure tab (File internals / Module files) ─ */
+
+function StructureTab({
+  details,
+  fileSymbols,
+  moduleFiles,
+  onExpandFile,
+  onFocusModule,
+  onNavigate,
+}: {
+  details: NodeDetails;
+  fileSymbols: ArchGraphNode[];
+  moduleFiles: ArchGraphNode[];
+  onExpandFile?: (filePath: string) => void;
+  onFocusModule?: (modulePath: string) => void;
+  onNavigate: (id: string) => void;
+}) {
+  if (details.type === "module") {
+    return (
+      <div className="p-4 space-y-3 text-sm">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+            Files in {details.label} ({moduleFiles.length})
+          </span>
+          {details.module && onFocusModule && (
+            <button
+              type="button"
+              onClick={() => onFocusModule(details.module!)}
+              className="text-[11px] text-teal-400 hover:text-teal-300"
+            >
+              Focus module
+            </button>
+          )}
+        </div>
+        {moduleFiles.length === 0 ? (
+          <p className="text-xs text-slate-500">No indexed files found in this module.</p>
+        ) : (
+          <ul className="space-y-1">
+            {moduleFiles.map((file) => {
+              const deg = file.incoming_count + file.outgoing_count;
+              return (
+                <li key={file.id}>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(file.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-left transition-colors hover:border-teal-400/30 hover:bg-white/[0.04]"
+                  >
+                    <span className="truncate font-mono text-[11px] text-slate-200">{file.label}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                      {file.symbol_count}s · {deg}L
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    );
+  }
+
+  // Group methods under parent classes when qualified_name or line containment matches
+  const classes = fileSymbols.filter((s) => s.type === "class" || s.type === "interface");
+  const methods = fileSymbols.filter((s) => s.type === "method");
+  const otherSymbols = fileSymbols.filter(
+    (s) => s.type !== "class" && s.type !== "interface" && s.type !== "method",
+  );
+
+  const attachedMethodIds = new Set<string>();
+  const methodsByClass = new Map<string, ArchGraphNode[]>();
+  for (const cls of classes) {
+    const owned = methods.filter((m) => {
+      if (cls.qualified_name && m.qualified_name?.startsWith(`${cls.qualified_name}.`)) {
+        return true;
+      }
+      if (
+        cls.start_line != null &&
+        cls.end_line != null &&
+        m.start_line != null &&
+        m.start_line >= cls.start_line &&
+        m.start_line <= cls.end_line
+      ) {
+        return true;
+      }
+      return false;
+    });
+    owned.forEach((m) => attachedMethodIds.add(m.id));
+    methodsByClass.set(cls.id, owned);
+  }
+  const unattachedMethods = methods.filter((m) => !attachedMethodIds.has(m.id));
+
+  return (
+    <div className="p-4 space-y-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+          Internal structure ({fileSymbols.length})
+        </span>
+        {details.file_path && onExpandFile && (
+          <button
+            type="button"
+            onClick={() => onExpandFile(details.file_path!)}
+            className="text-[11px] text-teal-400 hover:text-teal-300"
+          >
+            Open in graph
+          </button>
+        )}
+      </div>
+
+      {fileSymbols.length === 0 ? (
+        <p className="text-xs leading-relaxed text-slate-500">
+          No indexed classes or functions are available for this file in the current symbol snapshot.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {classes.map((cls) => {
+            const clsMethods = methodsByClass.get(cls.id) ?? [];
+            const meta = NODE_TYPE_META[cls.type] ?? NODE_TYPE_META.class;
+            return (
+              <div
+                key={cls.id}
+                className="rounded-lg border border-white/[0.08] bg-black/25 p-2.5"
+              >
+                <SymbolRow symbol={cls} color={meta.color} icon={meta.icon} onNavigate={onNavigate} />
+                {clsMethods.length > 0 && (
+                  <ul className="mt-2 space-y-1 border-l border-white/[0.08] pl-2.5">
+                    {clsMethods.map((m) => (
+                      <li key={m.id}>
+                        <SymbolRow
+                          symbol={m}
+                          color={NODE_TYPE_META.method.color}
+                          icon={NODE_TYPE_META.method.icon}
+                          onNavigate={onNavigate}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+
+          {[...otherSymbols, ...unattachedMethods].length > 0 && (
+            <div className="space-y-1.5">
+              {classes.length > 0 && (
+                <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                  Top-level functions &amp; symbols
+                </p>
+              )}
+              <ul className="space-y-1">
+                {[...otherSymbols, ...unattachedMethods].map((sym) => {
+                  const meta = NODE_TYPE_META[sym.type] ?? NODE_TYPE_META.function;
+                  return (
+                    <li key={sym.id}>
+                      <SymbolRow
+                        symbol={sym}
+                        color={meta.color}
+                        icon={meta.icon}
+                        onNavigate={onNavigate}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SymbolRow({
+  symbol,
+  color,
+  icon,
+  onNavigate,
+}: {
+  symbol: ArchGraphNode;
+  color: string;
+  icon: string;
+  onNavigate: (id: string) => void;
+}) {
+  const deg = symbol.incoming_count + symbol.outgoing_count;
+  const lineRange =
+    symbol.start_line != null
+      ? symbol.end_line != null && symbol.end_line > symbol.start_line
+        ? `L${symbol.start_line}–${symbol.end_line}`
+        : `L${symbol.start_line}`
+      : null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate(symbol.id)}
+      className="flex w-full flex-col gap-0.5 rounded px-2 py-1 text-left transition-colors hover:bg-white/[0.05]"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9px] font-bold"
+            style={{ backgroundColor: `${color}22`, color }}
+          >
+            {icon}
+          </span>
+          <span className="truncate font-mono text-[11px] font-medium text-slate-200">
+            {symbol.label}
+          </span>
+        </span>
+        <span className="shrink-0 font-mono text-[10px] text-slate-500">
+          {lineRange ?? ""}
+          {lineRange && deg > 0 ? " · " : ""}
+          {deg > 0 ? `${deg}L` : ""}
+        </span>
+      </div>
+      {symbol.signature && (
+        <span className="truncate pl-5 font-mono text-[9px] text-slate-500">
+          {symbol.signature}
+        </span>
+      )}
+    </button>
   );
 }
 

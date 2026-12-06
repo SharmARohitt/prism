@@ -114,6 +114,9 @@ _ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "security_review_branch": "VARCHAR(256)",
         "mirror_size_bytes": "BIGINT",
         "mirror_size_measured_at": "DATETIME",
+        "active_index_version_id": "VARCHAR(36)",
+        "sync_state": "VARCHAR(32) NOT NULL DEFAULT 'pending'",
+        "sync_error": "TEXT",
     },
     "branches": {
         "analyzed_commit_sha": f"VARCHAR({GIT_SHA_LENGTH})",
@@ -136,6 +139,14 @@ _ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "analysis_error": "TEXT",
         "last_analyzed_at": "DATETIME",
     },
+    "explanation_versions": {
+        "requested_provider": "VARCHAR(64)",
+        "requested_model": "VARCHAR(128)",
+        "actual_provider": "VARCHAR(64)",
+        "actual_model": "VARCHAR(128)",
+        "fallback_reason": "TEXT",
+        "generation_status": "VARCHAR(32) NOT NULL DEFAULT 'deterministic_fallback'",
+    },
     "index_versions": {
         "branch_name": "VARCHAR(256)",
         "parent_index_version_id": "VARCHAR(36)",
@@ -146,10 +157,18 @@ _ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "source_size_bytes": "BIGINT",
         "source_file_count": "INTEGER",
         "source_size_measured_at": "DATETIME",
+        "git_tree_sha": "VARCHAR(64)",
+        "snapshot_version": "INTEGER NOT NULL DEFAULT 1",
+        "is_active": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "is_archived": "BOOLEAN NOT NULL DEFAULT FALSE",
+    },
+    "file_entries": {
+        "blob_sha": "VARCHAR(64)",
     },
     "symbols": {
         "entity_key": "VARCHAR(1024)",
         "previous_symbol_id": "VARCHAR(36)",
+        "parent_symbol": "VARCHAR(512)",
     },
     "relationships": {
         "source_symbol_name": "VARCHAR(512)",
@@ -162,6 +181,9 @@ _ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "attempt": "INTEGER NOT NULL DEFAULT 0",
         "max_attempts": "INTEGER NOT NULL DEFAULT 3",
         "lease_until": "DATETIME",
+        "worker_id": "VARCHAR(128)",
+        "next_retry_at": "DATETIME",
+        "cancelled_at": "DATETIME",
         "updated_at": "DATETIME",
     },
     "findings": {
@@ -293,6 +315,29 @@ def _add_missing_columns(sync_conn) -> None:
     sync_conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_relationships_snapshot_order "
         "ON relationships (index_version_id, id)"
+    ))
+
+
+def _add_provider_management_indexes(sync_conn) -> None:
+    """Add indexes for multi-provider LLM tables (Phase 2 of LLM architecture)."""
+    from sqlalchemy import text
+
+    # These indexes support provider metrics queries and cooldown lookups
+    sync_conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_provider_metrics_date "
+        "ON provider_metrics (provider_name, metric_date)"
+    ))
+    sync_conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_provider_metrics_month "
+        "ON provider_metrics (provider_name, metric_date)"
+    ))
+    sync_conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_explanation_cache_context "
+        "ON explanation_cache (context_hash, repository_id)"
+    ))
+    sync_conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_explanation_cache_hash "
+        "ON explanation_cache (context_hash)"
     ))
 
 
@@ -466,6 +511,7 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_add_missing_columns)
+        await conn.run_sync(_add_provider_management_indexes)
         await conn.run_sync(_widen_git_sha_columns)
         await conn.run_sync(_migrate_commit_security_review_uniqueness)
         await conn.run_sync(_backfill_explanation_versions)

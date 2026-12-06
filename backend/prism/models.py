@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     JSON,
     Boolean,
     BigInteger,
     Column,
+    Date,
     DateTime,
     Enum,
     Float,
@@ -183,6 +184,9 @@ class Repository(Base):
     selected_branch: Mapped[str | None] = mapped_column(String(256), nullable=True)
     production_branch: Mapped[str | None] = mapped_column(String(256), nullable=True)
     security_review_branch: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    active_index_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    sync_state: Mapped[str] = mapped_column(String(32), default="pending")
+    sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -194,6 +198,7 @@ class Repository(Base):
     pull_requests: Mapped[list[PullRequest]] = relationship(back_populates="repository", cascade="all, delete-orphan")
     scanner_results: Mapped[list[ScannerResult]] = relationship(back_populates="repository", cascade="all, delete-orphan")
     audit_events: Mapped[list[AuditEvent]] = relationship(back_populates="repository", cascade="all, delete-orphan")
+    snapshots: Mapped[list[RepositorySnapshot]] = relationship(back_populates="repository", cascade="all, delete-orphan")
 
 
 class Branch(Base):
@@ -262,7 +267,60 @@ class Commit(Base):
     )
 
 
+class ProviderMetrics(Base):
+    """Track LLM usage for rate limiting and cost control."""
+
+    __tablename__ = "provider_metrics"
+    __table_args__ = (
+        UniqueConstraint("provider_name", "metric_date"),
+        Index("ix_provider_metrics_month", "provider_name", "metric_date"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    provider_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    metric_date: Mapped[date] = mapped_column(Date, nullable=False)  # For daily/monthly aggregation
+    request_count: Mapped[int] = mapped_column(Integer, default=0)
+    token_count_input: Mapped[int] = mapped_column(Integer, default=0)
+    token_count_output: Mapped[int] = mapped_column(Integer, default=0)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    error_count: Mapped[int] = mapped_column(Integer, default=0)
+    rate_limited_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_updated: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ProviderCooldown(Base):
+    """Track provider cooldowns after rate limits or errors."""
+
+    __tablename__ = "provider_cooldowns"
+
+    provider_name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)  # rate_limited, timeout, error
+    until_timestamp: Mapped[float] = mapped_column(Float, nullable=False)  # epoch seconds
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class ExplanationCache(Base):
+    """Cache for identical diff contexts to avoid duplicate LLM calls."""
+
+    __tablename__ = "explanation_cache"
+    __table_args__ = (
+        UniqueConstraint("context_hash", "repository_id"),
+        Index("ix_explanation_cache_hash", "context_hash"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    context_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA256
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id"), nullable=False)
+    explanation_id: Mapped[str] = mapped_column(ForeignKey("explanation_versions.id"), nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)  # How many commits reused this
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class ExplanationVersion(Base):
+    """Append-only history of explanations for commits."""
+
     __tablename__ = "explanation_versions"
     __table_args__ = (
         UniqueConstraint("repository_id", "commit_sha", "generation"),
@@ -280,6 +338,12 @@ class ExplanationVersion(Base):
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     analyzer_version: Mapped[str] = mapped_column(String(64), default="unknown")
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    requested_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    requested_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    actual_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actual_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    fallback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    generation_status: Mapped[str] = mapped_column(String(32), default="deterministic_fallback")
     branch_context: Mapped[str | None] = mapped_column(String(256), nullable=True)
     context_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     evidence: Mapped[list] = mapped_column(JSON, default=list)
@@ -365,6 +429,10 @@ class IndexVersion(Base):
     source_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     source_file_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_size_measured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    git_tree_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    snapshot_version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[IndexStatus] = mapped_column(Enum(IndexStatus), default=IndexStatus.PENDING)
     languages: Mapped[dict] = mapped_column(JSON, default=dict)
     files_indexed: Mapped[int] = mapped_column(Integer, default=0)
@@ -392,6 +460,7 @@ class FileEntry(Base):
     index_version_id: Mapped[str] = mapped_column(ForeignKey("index_versions.id"), nullable=False)
     path: Mapped[str] = mapped_column(String(1024), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    blob_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     language: Mapped[str | None] = mapped_column(String(64), nullable=True)
     line_count: Mapped[int] = mapped_column(Integer, default=0)
     is_supported: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -411,6 +480,7 @@ class Symbol(Base):
     index_version_id: Mapped[str] = mapped_column(ForeignKey("index_versions.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(512), nullable=False)
     qualified_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    parent_symbol: Mapped[str | None] = mapped_column(String(512), nullable=True)
     entity_key: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     previous_symbol_id: Mapped[str | None] = mapped_column(ForeignKey("symbols.id"), nullable=True)
     symbol_type: Mapped[SymbolType] = mapped_column(Enum(SymbolType), nullable=False)
@@ -487,6 +557,9 @@ class AnalysisJob(Base):
     attempt: Mapped[int] = mapped_column(Integer, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_data: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
@@ -651,3 +724,50 @@ class AuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
     repository: Mapped[Repository] = relationship(back_populates="audit_events")
+
+
+class RepositorySnapshot(Base):
+    """Persistent snapshot of a repository at a specific commit.
+    
+    Snapshots capture the state of a repository tree at one commit, enabling:
+    - Fast incremental analysis (compare snapshots, not full re-index)
+    - Minimal storage (store diffs, not full trees)
+    - Deterministic results (snapshots are immutable after publication)
+    - Recovery (unpublished snapshots can be retried or discarded)
+    """
+    __tablename__ = "repository_snapshots"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "commit_sha", name="uq_snapshot_commit"),
+        Index("ix_snapshot_repository", "repository_id"),
+        Index("ix_snapshot_published", "is_published"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id"), nullable=False)
+    commit_sha: Mapped[str] = mapped_column(String(GIT_SHA_LENGTH), nullable=False)
+    
+    # Tree fingerprint for change detection
+    tree_sha: Mapped[str] = mapped_column(String(GIT_SHA_LENGTH), nullable=False)
+    
+    # Snapshot content
+    file_count: Mapped[int] = mapped_column(Integer, default=0)
+    byte_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    language_counts: Mapped[dict] = mapped_column(JSON, default=dict)  # e.g., {"python": 150, "javascript": 80}
+    
+    # Index results at this snapshot
+    index_version_id: Mapped[str | None] = mapped_column(ForeignKey("index_versions.id"), nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    
+    # Visibility and retention
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    
+    # Automatic cleanup
+    retain_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    
+    # Tracking
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+    repository: Mapped[Repository] = relationship(back_populates="snapshots")
+    index_version: Mapped[IndexVersion | None] = relationship(foreign_keys=[index_version_id])

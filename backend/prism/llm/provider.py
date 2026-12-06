@@ -1,8 +1,11 @@
 """LLM provider abstraction.
 
 Provides a unified interface for generating structured, constrained output
-from language models. The default provider is Ollama, but the abstraction
-allows adding other providers (OpenAI-compatible, self-hosted, etc.).
+from language models. Supports multiple providers:
+
+- Ollama (local, preferred)
+- OpenAI-compatible APIs (secondary fallback)
+- Deterministic analysis (always-available fallback)
 
 Key design principles:
 - Never send credentials or secrets in prompts.
@@ -10,6 +13,8 @@ Key design principles:
 - Validate output against Pydantic schemas.
 - Retry safely on malformed output — never silently accept bad output.
 - Make the model configurable via environment variables.
+- Always prefer local providers over external APIs for cost/latency.
+- Implement rate limiting and cost controls.
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ class LLMResponse:
     success: bool
     error: str | None = None
     raw: dict[str, Any] | None = None
+    tokens_input: int = 0
+    tokens_output: int = 0
 
 
 class LLMProvider(ABC):
@@ -47,9 +54,15 @@ class LLMProvider(ABC):
     @abstractmethod
     def model_name(self) -> str: ...
 
+    @property
+    @abstractmethod
+    def provider_name(self) -> str:
+        """Canonical provider identifier (e.g., 'ollama', 'openai')."""
+        ...
+
     @abstractmethod
     async def is_available(self) -> bool:
-        """Check if the LLM provider is reachable."""
+        """Check if the LLM provider is reachable and healthy."""
         ...
 
     @abstractmethod
@@ -165,6 +178,10 @@ class OllamaProvider(LLMProvider):
     def model_name(self) -> str:
         return self._model
 
+    @property
+    def provider_name(self) -> str:
+        return "ollama"
+
     def _is_installed(self, models: list[str]) -> bool:
         """Whether the configured model is present locally.
 
@@ -196,10 +213,6 @@ class OllamaProvider(LLMProvider):
                     models = [m.get("name", "") for m in data.get("models", [])]
                     available = self._is_installed(models)
                     if not available:
-                        # Ollama is reachable but the configured model is not pulled.
-                        # Reporting "available" here would tell the site the model is
-                        # connected while every request would fail and quietly fall
-                        # back to the deterministic wording.
                         logger.warning(
                             "ollama_model_not_installed",
                             model=self._model,
@@ -207,7 +220,7 @@ class OllamaProvider(LLMProvider):
                             hint=f"run: ollama pull {self._model}",
                         )
         except Exception as e:
-            logger.info("ollama_not_available", error=str(e))
+            logger.debug("ollama_availability_check_failed", error=str(e))
         finally:
             _availability_cache[cache_key] = (checked_at, available)
         return available
@@ -248,13 +261,143 @@ class OllamaProvider(LLMProvider):
                     model=data.get("model", self._model),
                     success=True,
                     raw=data,
+                    tokens_input=data.get("prompt_eval_count", 0),
+                    tokens_output=data.get("eval_count", 0),
                 )
         except httpx.ConnectError as e:
-            return LLMResponse(text="", model=self._model, success=False, error=f"Cannot connect to Ollama at {self._base_url}: {e}")
+            msg = f"Cannot connect to Ollama at {self._base_url}: {e}"
+            logger.warning("ollama_connection_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
         except httpx.TimeoutException as e:
-            return LLMResponse(text="", model=self._model, success=False, error=f"Ollama request timed out: {e}")
+            msg = f"Ollama request timed out after {self._request_timeout}s: {e}"
+            logger.warning("ollama_timeout_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
         except Exception as e:
-            return LLMResponse(text="", model=self._model, success=False, error=str(e))
+            msg = str(e)
+            logger.error("ollama_generation_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
+
+
+class OpenAICompatibleProvider(LLMProvider):
+    """OpenAI-compatible API provider (OpenAI, Azure, local endpoints, etc.)."""
+
+    def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None):
+        settings = get_settings()
+        self._base_url = (base_url or settings.openai_base_url).rstrip("/")
+        self._api_key = api_key or settings.openai_api_key
+        self._model = model or settings.openai_model
+        self._context_tokens = settings.openai_context_tokens
+        self._max_output_tokens = settings.openai_max_output_tokens
+        self._request_timeout = settings.openai_request_timeout_seconds
+        self._temperature = settings.openai_temperature
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return "openai"
+
+    async def is_available(self) -> bool:
+        """Check if the OpenAI API is reachable and authenticated."""
+        if not self._base_url or not self._api_key:
+            logger.debug("openai_not_configured", base_url=bool(self._base_url), has_api_key=bool(self._api_key))
+            return False
+
+        cache_key = (self._base_url, self._model)
+        checked_at = time.monotonic()
+        cached = _availability_cache.get(cache_key)
+        if cached and checked_at - cached[0] < _AVAILABILITY_CACHE_SECONDS:
+            return cached[1]
+
+        available = False
+        try:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+                # Try a lightweight request to list models (most OpenAI-compatible APIs support this)
+                resp = await client.get(
+                    f"{self._base_url}/models",
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
+                available = resp.status_code == 200
+        except Exception as e:
+            logger.debug("openai_availability_check_failed", error=str(e))
+        finally:
+            _availability_cache[cache_key] = (checked_at, available)
+        return available
+
+    async def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float | None = None,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResponse:
+        """Generate a completion via OpenAI-compatible API."""
+        if not self._api_key:
+            return LLMResponse(text="", model=self._model, success=False, error="OpenAI API key not configured")
+
+        try:
+            payload = {
+                "model": self._model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": system_prompt or "You are a security-focused code analysis assistant. "
+                        "Analyze code changes clearly and evidence-backed.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature if temperature is not None else self._temperature,
+                "max_tokens": self._max_output_tokens,
+            }
+
+            # OpenAI vision models don't support response_format yet, skip for now
+            # if response_schema is not None:
+            #     payload["response_format"] = {"type": "json_schema", "json_schema": response_schema}
+
+            async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+                resp = await client.post(
+                    f"{self._base_url}/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
+
+                if resp.status_code == 429:
+                    return LLMResponse(
+                        text="",
+                        model=self._model,
+                        success=False,
+                        error="Rate limited (HTTP 429)",
+                        raw={"status_code": 429},
+                    )
+
+                resp.raise_for_status()
+                data = resp.json()
+
+                content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                usage = data.get("usage", {})
+
+                return LLMResponse(
+                    text=content,
+                    model=data.get("model", self._model),
+                    success=True,
+                    raw=data,
+                    tokens_input=usage.get("prompt_tokens", 0),
+                    tokens_output=usage.get("completion_tokens", 0),
+                )
+        except httpx.ConnectError as e:
+            msg = f"Cannot connect to OpenAI API at {self._base_url}: {e}"
+            logger.warning("openai_connection_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
+        except httpx.TimeoutException as e:
+            msg = f"OpenAI API request timed out after {self._request_timeout}s: {e}"
+            logger.warning("openai_timeout_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
+        except Exception as e:
+            msg = str(e)
+            logger.error("openai_generation_error", error=msg)
+            return LLMResponse(text="", model=self._model, success=False, error=msg)
 
 
 class StubProvider(LLMProvider):
@@ -286,18 +429,107 @@ class StubProvider(LLMProvider):
         )
 
 
-def get_provider() -> LLMProvider:
-    """Factory that returns the configured LLM provider."""
+@dataclass(frozen=True)
+class ProviderSelection:
+    provider: LLMProvider
+    requested_provider: str
+    requested_model: str
+    actual_provider: str
+    actual_model: str
+    llm_available: bool
+    fallback_reason: str | None
+    generation_status: str
+
+    def to_status_dict(self) -> dict[str, Any]:
+        return {
+            "requested_provider": self.requested_provider,
+            "requested_model": self.requested_model,
+            "actual_provider": self.actual_provider,
+            "actual_model": self.actual_model,
+            "llm_available": self.llm_available,
+            "fallback_reason": self.fallback_reason,
+            "generation_status": self.generation_status,
+        }
+
+
+def get_provider(provider_name: str = "") -> LLMProvider:
+    """Factory that returns a configured LLM provider instance."""
     settings = get_settings()
-    if settings.llm_provider == "ollama":
+    
+    name = provider_name or settings.llm_provider_priority.split(",")[0]
+    name = name.strip().lower()
+    
+    if name == "openai":
+        return OpenAICompatibleProvider()
+    elif name == "ollama":
         return OllamaProvider()
-    return StubProvider()
+    else:
+        return StubProvider()
+
+
+async def resolve_provider_selection() -> ProviderSelection:
+    """Resolve the active LLM provider along with honest fallback diagnostics."""
+    settings = get_settings()
+    
+    if not settings.llm_enabled:
+        stub = StubProvider()
+        return ProviderSelection(
+            provider=stub,
+            requested_provider="stub",
+            requested_model=stub.model_name,
+            actual_provider="stub",
+            actual_model=stub.model_name,
+            llm_available=False,
+            fallback_reason="llm_globally_disabled",
+            generation_status="deterministic_fallback",
+        )
+    
+    # Try providers in priority order
+    priority_list = [p.strip().lower() for p in settings.llm_provider_priority.split(",")]
+    
+    for provider_name in priority_list:
+        if provider_name == "stub":
+            continue  # Skip stub in priority, use as final fallback
+        
+        try:
+            provider = get_provider(provider_name)
+            if isinstance(provider, StubProvider):
+                continue
+            
+            if await provider.is_available():
+                requested_model = (
+                    settings.openai_model if provider_name == "openai"
+                    else settings.ollama_model if provider_name == "ollama"
+                    else provider.model_name
+                )
+                return ProviderSelection(
+                    provider=provider,
+                    requested_provider=provider_name,
+                    requested_model=requested_model,
+                    actual_provider=provider_name,
+                    actual_model=provider.model_name,
+                    llm_available=True,
+                    fallback_reason=None,
+                    generation_status="llm",
+                )
+        except Exception as e:
+            logger.warning("provider_availability_check_failed", provider=provider_name, error=str(e))
+            continue
+    
+    # All providers failed or unavailable, use stub
+    stub = StubProvider()
+    return ProviderSelection(
+        provider=stub,
+        requested_provider=settings.llm_provider_priority.split(",")[0].strip().lower(),
+        requested_model=settings.ollama_model,
+        actual_provider="stub",
+        actual_model=stub.model_name,
+        llm_available=False,
+        fallback_reason="all_providers_unavailable",
+        generation_status="deterministic_fallback",
+    )
 
 
 async def get_available_provider() -> LLMProvider:
     """Return a provider, falling back to StubProvider if LLM is not available."""
-    provider = get_provider()
-    if await provider.is_available():
-        return provider
-    logger.info("llm_not_available_using_stub", requested_model=provider.model_name)
-    return StubProvider()
+    return (await resolve_provider_selection()).provider

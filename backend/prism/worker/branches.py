@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from prism.core.git_mirror import (
     SourceSnapshotSize,
     detect_language,
 )
-from prism.core.indexer import CodeIndexer
+from prism.core.indexer import CODE_LANGUAGES, CodeIndexer, is_parser_available
 from prism.database import get_session
 from prism.logging_config import get_logger
 from prism.models import (
@@ -36,6 +36,7 @@ from prism.models import (
     PullRequest,
     Repository,
     Symbol,
+    _uuid,
     branch_commits,
 )
 
@@ -85,11 +86,85 @@ class _SnapshotLease:
 
 
 def _completed_snapshot_is_usable(version: IndexVersion) -> bool:
-    return (
-        version.status == IndexStatus.COMPLETED
-        and version.analyzer_version == ANALYZER_VERSION
-        and bool(version.files_indexed or (version.context_manifest or {}).get("empty_repository"))
+    if version.status != IndexStatus.COMPLETED or version.analyzer_version != ANALYZER_VERSION:
+        return False
+    manifest = version.context_manifest or {}
+    if not (version.files_indexed or manifest.get("empty_repository")):
+        return False
+    # Invalidate legacy C# snapshots that were marked COMPLETED with 0 symbols before C# parser support.
+    if (version.languages or {}).get("csharp", 0) > 0 and version.symbols_indexed == 0 and is_parser_available("csharp"):
+        return False
+    return True
+
+
+async def _prune_superseded_snapshots(
+    session: AsyncSession,
+    repo_id: str,
+    keep_ids: set[str],
+    retention_limit: int,
+) -> int:
+    """Delete unreferenced old IndexVersion snapshots beyond retention_limit."""
+    if retention_limit < 1:
+        return 0
+    protected_shas: set[str] = set()
+    for head_sha, analyzed_sha in (
+        await session.execute(
+            select(Branch.head_commit_sha, Branch.analyzed_commit_sha).where(
+                Branch.repository_id == repo_id,
+                Branch.is_deleted == False,
+            )
+        )
+    ).all():
+        if head_sha:
+            protected_shas.add(head_sha)
+        if analyzed_sha:
+            protected_shas.add(analyzed_sha)
+    for base_sha, pr_head_sha in (
+        await session.execute(
+            select(PullRequest.base_sha, PullRequest.head_sha).where(
+                PullRequest.repository_id == repo_id
+            )
+        )
+    ).all():
+        if base_sha:
+            protected_shas.add(base_sha)
+        if pr_head_sha:
+            protected_shas.add(pr_head_sha)
+
+    versions = (
+        await session.execute(
+            select(IndexVersion)
+            .where(
+                IndexVersion.repository_id == repo_id,
+                IndexVersion.status.in_([IndexStatus.COMPLETED, IndexStatus.PARTIAL, IndexStatus.FAILED]),
+            )
+            .order_by(IndexVersion.created_at.desc())
+        )
+    ).scalars().all()
+
+    evict_ids: list[str] = []
+    retained = 0
+    for iv in versions:
+        if iv.id in keep_ids or iv.is_active or iv.commit_sha in protected_shas:
+            retained += 1
+            continue
+        if retained < retention_limit:
+            retained += 1
+            continue
+        evict_ids.append(iv.id)
+
+    if not evict_ids:
+        return 0
+    await session.execute(delete(Relationship).where(Relationship.index_version_id.in_(evict_ids)))
+    await session.execute(delete(Symbol).where(Symbol.index_version_id.in_(evict_ids)))
+    await session.execute(delete(FileEntry).where(FileEntry.index_version_id.in_(evict_ids)))
+    await session.execute(
+        update(IndexVersion)
+        .where(IndexVersion.parent_index_version_id.in_(evict_ids))
+        .values(parent_index_version_id=None)
     )
+    await session.execute(delete(IndexVersion).where(IndexVersion.id.in_(evict_ids)))
+    return len(evict_ids)
 
 
 def _snapshot_result(version: IndexVersion, *, reused: bool) -> dict[str, Any]:
@@ -103,6 +178,8 @@ def _snapshot_result(version: IndexVersion, *, reused: bool) -> dict[str, Any]:
         "errors": list(version.errors or []),
         "reused_files": version.reused_files,
         "reused_snapshot": reused,
+        "snapshot_version": version.snapshot_version,
+        "git_tree_sha": version.git_tree_sha,
     }
 
 
@@ -482,13 +559,29 @@ async def persist_branch_discovery(
                 else BranchSyncStatus.PENDING
             )
 
+        skip_deletion_due_to_error = bool(not discovery.branches and discovery.errors)
         for name, branch in branches.items():
             if name in discovered_names or branch_state_changed(name, branch):
                 continue
             if name in errors_by_branch:
-                branch.is_accessible = False
-                branch.sync_status = BranchSyncStatus.FAILED
-                branch.analysis_error = errors_by_branch[name]
+                error_msg = errors_by_branch[name]
+                # Classify the error to determine retry strategy
+                is_transient = any(keyword in error_msg.lower() for keyword in [
+                    "temporary", "timeout", "connection", "retry", "unavailable",
+                    "temporarily"
+                ])
+                # Mark as FAILED for persistent errors (permissions, missing branches)
+                # but keep PENDING for transient errors to retry next sync
+                if is_transient:
+                    branch.sync_status = BranchSyncStatus.PENDING
+                    branch.is_accessible = False
+                    branch.analysis_error = f"[TRANSIENT] {error_msg} - will retry on next sync"
+                else:
+                    branch.sync_status = BranchSyncStatus.FAILED
+                    branch.is_accessible = False
+                    branch.analysis_error = error_msg
+                continue
+            if skip_deletion_due_to_error:
                 continue
             if not branch.is_deleted:
                 branch.is_deleted = True
@@ -501,6 +594,61 @@ async def persist_branch_discovery(
             expected_default_branch is None or repo.default_branch == expected_default_branch
         ):
             repo.default_branch = discovery.default_branch
+
+        accessible_names = {
+            name
+            for name, branch in branches.items()
+            if not branch.is_deleted and branch.is_accessible
+        }
+        
+        # If no accessible branches, try to find any branch (even with errors) for fallback selection
+        # This ensures dashboard can still load partially
+        any_synced_names = {
+            name
+            for name, branch in branches.items()
+            if not branch.is_deleted and (branch.is_accessible or branch.sync_status in (BranchSyncStatus.PENDING, BranchSyncStatus.SYNCED))
+        }
+        
+        if accessible_names and (
+            not repo.selected_branch or repo.selected_branch not in accessible_names
+        ):
+            if repo.default_branch in accessible_names:
+                repo.selected_branch = repo.default_branch
+            else:
+                repo.selected_branch = sorted(accessible_names)[0]
+        elif not accessible_names and any_synced_names and not repo.selected_branch:
+            # Fallback: select any synced branch even if marked pending
+            # This allows dashboard to load with partial data
+            if repo.default_branch in any_synced_names:
+                repo.selected_branch = repo.default_branch
+            else:
+                repo.selected_branch = sorted(any_synced_names)[0]
+
+        if not accessible_names:
+            # Determine if failure is transient or permanent
+            has_transient_errors = any("[TRANSIENT]" in (branch.analysis_error or "") 
+                                       for branch in branches.values() 
+                                       if branch.sync_status == BranchSyncStatus.PENDING)
+            if has_transient_errors:
+                repo.sync_state = "degraded"  # Will retry, don't claim failure
+                repo.sync_error = "Some branches temporarily unavailable - will retry next sync"
+            elif any_synced_names:
+                # We have branches but they're in pending/error state - still show dashboard
+                repo.sync_state = "degraded"
+                repo.sync_error = "Branches detected but analysis pending - dashboard may be incomplete"
+            elif discovery.errors:
+                repo.sync_state = "failed"
+                repo.sync_error = "; ".join(discovery.errors[:3])
+            else:
+                repo.sync_state = "no_branches"
+                repo.sync_error = "No accessible branches found"
+        elif discovery.errors:
+            repo.sync_state = "partially_available"
+            repo.sync_error = "; ".join(discovery.errors[:3])
+        else:
+            repo.sync_state = "ready"
+            repo.sync_error = None
+
         for name, branch in branches.items():
             if name in skipped_names:
                 continue
@@ -919,17 +1067,29 @@ async def analyze_snapshot(
             lease.index_version_id,
         )
         structure = await mirror.analyze_structure(commit_sha)
+        git_tree_sha: str | None = None
+        blob_shas: dict[str, str] = {}
+        try:
+            if hasattr(mirror, "get_tree_sha"):
+                git_tree_sha = await mirror.get_tree_sha(commit_sha)
+            if hasattr(mirror, "get_tree_blob_shas"):
+                blob_shas = await mirror.get_tree_blob_shas(commit_sha) or {}
+        except Exception as exc:
+            logger.debug("tree_sha_lookup_skipped", commit=commit_sha[:12], error=str(exc))
+
         reuse_hashes: dict[str, str] = {}
+        reuse_blobs: dict[str, str | None] = {}
+        reuse_supported: dict[str, tuple[bool, str | None]] = {}
         if parent_iv:
             async with get_session() as session:
-                reuse_hashes = {
-                    entry.path: entry.content_hash
-                    for entry in (
-                        await session.execute(
-                            select(FileEntry).where(FileEntry.index_version_id == parent_iv.id)
-                        )
-                    ).scalars()
-                }
+                for entry in (
+                    await session.execute(
+                        select(FileEntry).where(FileEntry.index_version_id == parent_iv.id)
+                    )
+                ).scalars():
+                    reuse_hashes[entry.path] = entry.content_hash
+                    reuse_blobs[entry.path] = entry.blob_sha
+                    reuse_supported[entry.path] = (entry.is_supported, entry.language)
 
         current_paths = set(structure.file_paths)
         current_hashes = {
@@ -937,21 +1097,55 @@ async def analyze_snapshot(
             for path, content_hash in reuse_hashes.items()
             if path in current_paths
         }
-        if parent_iv:
+
+        def _needs_parser_upgrade(path: str) -> bool:
+            if path not in reuse_supported:
+                return False
+            was_supported, prev_lang = reuse_supported[path]
+            lang = prev_lang or detect_language(path)
+            return bool(
+                not was_supported
+                and lang in CODE_LANGUAGES
+                and is_parser_available(lang, path)
+            )
+
+        if parent_iv and blob_shas and any(reuse_blobs.values()):
+            changed_paths = {
+                path
+                for path in structure.file_paths
+                if (
+                    path not in reuse_hashes
+                    or not reuse_blobs.get(path)
+                    or blob_shas.get(path) != reuse_blobs.get(path)
+                    or _needs_parser_upgrade(path)
+                )
+            }
+        elif parent_iv:
             changed_paths = set(await mirror.get_changed_paths(parent_iv.commit_sha, commit_sha))
+            for path in structure.file_paths:
+                if path not in reuse_hashes or _needs_parser_upgrade(path):
+                    changed_paths.add(path)
         else:
             changed_paths = current_paths
+
         changed_current_paths = [
             path for path in structure.file_paths if path in changed_paths
         ]
-        current_hashes.update(await mirror.get_file_hashes(
-            commit_sha,
-            file_paths=changed_current_paths,
-        ))
+        if changed_current_paths:
+            current_hashes.update(await mirror.get_file_hashes(
+                commit_sha,
+                file_paths=changed_current_paths,
+            ))
+
         unchanged_paths = {
             path
             for path in structure.file_paths
-            if path in reuse_hashes and current_hashes.get(path) == reuse_hashes[path]
+            if (
+                path in reuse_hashes
+                and path not in changed_paths
+                and current_hashes.get(path) == reuse_hashes[path]
+                and not _needs_parser_upgrade(path)
+            )
         }
 
         indexer = CodeIndexer()
@@ -1028,16 +1222,22 @@ async def analyze_snapshot(
                 previous_symbols_by_file[symbol.file_entry_id].append(symbol)
             previous_file_by_id = {entry.id: entry for entry in previous_files.values()}
             unsupported_paths: list[str] = []
+            entries_to_add: list[FileEntry] = []
+            symbols_to_add: list[Symbol] = []
+            relationships_to_add: list[Relationship] = []
 
             for path in structure.file_paths:
                 content_hash = current_hashes.get(path, "")
                 previous = previous_files.get(path)
                 indexed = parsed_files.get(path)
                 unchanged = path in unchanged_paths and previous is not None
+                entry_id = _uuid()
                 entry = FileEntry(
+                    id=entry_id,
                     index_version_id=index_version.id,
                     path=path,
                     content_hash=content_hash,
+                    blob_sha=blob_shas.get(path) or (previous.blob_sha if unchanged and previous else None),
                     language=(
                         previous.language if unchanged
                         else indexed.language if indexed
@@ -1059,19 +1259,21 @@ async def analyze_snapshot(
                         else any(part in path.lower() for part in ("test_", "_test.", ".test.", ".spec.", "tests/"))
                     ),
                 )
-                session.add(entry)
-                await session.flush()
-                file_ids[path] = entry.id
+                entries_to_add.append(entry)
+                file_ids[path] = entry_id
                 if not entry.is_supported:
                     unsupported_paths.append(path)
 
                 if unchanged:
                     for old_symbol in previous_symbols_by_file.get(previous.id, []):
+                        sym_id = _uuid()
                         symbol = Symbol(
-                            file_entry_id=entry.id,
+                            id=sym_id,
+                            file_entry_id=entry_id,
                             index_version_id=index_version.id,
                             name=old_symbol.name,
                             qualified_name=old_symbol.qualified_name,
+                            parent_symbol=old_symbol.parent_symbol,
                             entity_key=old_symbol.entity_key or _entity_key(path, old_symbol),
                             previous_symbol_id=old_symbol.id,
                             symbol_type=old_symbol.symbol_type,
@@ -1081,19 +1283,21 @@ async def analyze_snapshot(
                             content_hash=old_symbol.content_hash,
                             docstring=old_symbol.docstring,
                         )
-                        session.add(symbol)
-                        await session.flush()
-                        old_to_new_symbol[old_symbol.id] = symbol.id
+                        symbols_to_add.append(symbol)
+                        old_to_new_symbol[old_symbol.id] = sym_id
                         symbols_by_name.setdefault(symbol.name, []).append(symbol)
                         symbols_by_file_name.setdefault((path, symbol.name), []).append(symbol)
-                        symbol_paths[symbol.id] = path
+                        symbol_paths[sym_id] = path
                 elif indexed:
                     for parsed in indexed.symbols:
+                        sym_id = _uuid()
                         symbol = Symbol(
-                            file_entry_id=entry.id,
+                            id=sym_id,
+                            file_entry_id=entry_id,
                             index_version_id=index_version.id,
                             name=parsed.name,
                             qualified_name=parsed.qualified_name,
+                            parent_symbol=parsed.parent_symbol,
                             symbol_type=parsed.symbol_type,
                             start_line=parsed.start_line,
                             end_line=parsed.end_line,
@@ -1102,11 +1306,10 @@ async def analyze_snapshot(
                             docstring=parsed.docstring,
                         )
                         symbol.entity_key = _entity_key(path, symbol)
-                        session.add(symbol)
-                        await session.flush()
+                        symbols_to_add.append(symbol)
                         symbols_by_name.setdefault(symbol.name, []).append(symbol)
                         symbols_by_file_name.setdefault((path, symbol.name), []).append(symbol)
-                        symbol_paths[symbol.id] = path
+                        symbol_paths[sym_id] = path
 
             def resolve_target(
                 name: str | None,
@@ -1147,7 +1350,8 @@ async def analyze_snapshot(
                 if key in relationship_keys:
                     return
                 relationship_keys.add(key)
-                session.add(Relationship(
+                relationships_to_add.append(Relationship(
+                    id=_uuid(),
                     index_version_id=index_version.id,
                     source_symbol_id=source_id,
                     source_symbol_name=source_name,
@@ -1174,7 +1378,7 @@ async def analyze_snapshot(
                 target_id, target_path, resolved_certainty = resolve_target(
                     target_name,
                     source_path,
-                    relation.target_file_path,
+                    None if relation.target_symbol_id else relation.target_file_path,
                 )
                 add_relationship(
                     source_id=old_to_new_symbol.get(relation.source_symbol_id or ""),
@@ -1184,12 +1388,7 @@ async def analyze_snapshot(
                     target_name=target_name,
                     target_path=target_path,
                     relation_type=relation.relation_type,
-                    certainty=(
-                        RelationCertainty.STATICALLY_VERIFIED
-                        if relation.certainty == RelationCertainty.STATICALLY_VERIFIED
-                        and resolved_certainty == RelationCertainty.STATICALLY_VERIFIED
-                        else RelationCertainty.INFERRED
-                    ),
+                    certainty=resolved_certainty,
                     line_number=relation.line_number,
                     evidence=relation.evidence,
                 )
@@ -1217,15 +1416,38 @@ async def analyze_snapshot(
                         evidence=relation.evidence,
                     )
 
+            session.add_all(entries_to_add)
+            session.add_all(symbols_to_add)
+            session.add_all(relationships_to_add)
+
+            max_ver = (
+                await session.execute(
+                    select(func.coalesce(func.max(IndexVersion.snapshot_version), 0)).where(
+                        IndexVersion.repository_id == repo_id
+                    )
+                )
+            ).scalar() or 0
+            next_snapshot_version = int(max_ver) + 1
+            total_symbols_count = sum(len(items) for items in symbols_by_name.values())
             manifest = {
                 "files_total": len(structure.file_paths),
                 "files_reused": len(unchanged_paths),
                 "files_parsed": len(parsed_files),
+                "code_files_processed": result.code_files_processed,
                 "unsupported_files": len(unsupported_paths),
+                "unsupported_languages": result.unsupported_languages,
+                "symbols_indexed": total_symbols_count,
+                "relationships_indexed": len(relationship_keys),
                 "empty_repository": not structure.file_paths,
                 "analyzer_version": ANALYZER_VERSION,
+                "git_tree_sha": git_tree_sha,
+                "snapshot_version": next_snapshot_version,
             }
-            status = IndexStatus.PARTIAL if result.errors else IndexStatus.COMPLETED
+            status = (
+                IndexStatus.PARTIAL
+                if (result.errors or result.unsupported_languages)
+                else IndexStatus.COMPLETED
+            )
             completed_at = _now()
             finished = await session.execute(
                 update(IndexVersion)
@@ -1241,7 +1463,7 @@ async def analyze_snapshot(
                     analyzer_version=ANALYZER_VERSION,
                     languages=structure.languages,
                     files_indexed=len(file_ids),
-                    symbols_indexed=sum(len(items) for items in symbols_by_name.values()),
+                    symbols_indexed=total_symbols_count,
                     relationships_indexed=len(relationship_keys),
                     files_unsupported=unsupported_paths,
                     errors=result.errors,
@@ -1251,6 +1473,10 @@ async def analyze_snapshot(
                     source_size_bytes=source_size.byte_count if source_size else None,
                     source_file_count=source_size.file_count if source_size else None,
                     source_size_measured_at=_now() if source_size else None,
+                    git_tree_sha=git_tree_sha,
+                    snapshot_version=next_snapshot_version,
+                    is_active=True,
+                    is_archived=False,
                     status=status,
                     completed_at=completed_at,
                 )
@@ -1260,6 +1486,34 @@ async def analyze_snapshot(
                 raise SnapshotAnalysisError(
                     f"Lost lease for snapshot {commit_sha[:12]} before committing results"
                 )
+            # Deactivate older active snapshots for this branch only after this snapshot commits.
+            resolved_branch_name = branch_name or index_version.branch_name
+            if resolved_branch_name:
+                await session.execute(
+                    update(IndexVersion)
+                    .where(
+                        IndexVersion.repository_id == repo_id,
+                        IndexVersion.branch_name == resolved_branch_name,
+                        IndexVersion.id != lease.index_version_id,
+                        IndexVersion.is_active == True,
+                    )
+                    .values(is_active=False)
+                )
+            repo_row = (
+                await session.execute(select(Repository).where(Repository.id == repo_id))
+            ).scalar_one_or_none()
+            if repo_row and (
+                not repo_row.active_index_version_id
+                or resolved_branch_name in (repo_row.selected_branch, repo_row.default_branch)
+            ):
+                repo_row.active_index_version_id = lease.index_version_id
+
+            await _prune_superseded_snapshots(
+                session,
+                repo_id,
+                keep_ids={lease.index_version_id},
+                retention_limit=get_settings().snapshot_retention_count,
+            )
             await session.commit()
             await session.refresh(index_version)
 

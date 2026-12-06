@@ -492,6 +492,107 @@ async def trigger_explanations(repo_id: str, db: AsyncSession = Depends(get_db))
     return {"scheduled": True, "job_id": job_id, **pending}
 
 
+@router.get("/{repo_id}/ingestion/status")
+async def ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Get the status of repository ingestion and indexing.
+    
+    Returns current ingestion job status, progress, and counts of branches/commits.
+    """
+    await _require_repository(db, repo_id)
+    
+    from prism.models import Branch, Commit
+    
+    # Get the most recent initial ingestion job
+    ingestion_job = (
+        await db.execute(
+            select(AnalysisJob)
+            .where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type == JobType.INITIAL_INGEST,
+            )
+            .order_by(AnalysisJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    
+    # Get branch and commit counts
+    branch_count = (
+        await db.execute(
+            select(func.count(Branch.id)).where(Branch.repository_id == repo_id)
+        )
+    ).scalar() or 0
+    
+    commit_count = (
+        await db.execute(
+            select(func.count(Commit.id)).where(Commit.repository_id == repo_id)
+        )
+    ).scalar() or 0
+    
+    return {
+        "repository_id": repo_id,
+        "ingestion_running": bool(ingestion_job and ingestion_job.status.value in ("queued", "running")),
+        "ingestion_status": ingestion_job.status.value if ingestion_job else "not_started",
+        "ingestion_progress": ingestion_job.progress if ingestion_job else None,
+        "ingestion_error": ingestion_job.error_message if ingestion_job else None,
+        "branches_discovered": branch_count,
+        "commits_indexed": commit_count,
+        "last_ingestion": ingestion_job.created_at.isoformat() if ingestion_job else None,
+    }
+
+
+@router.get("/{repo_id}/explanations/status")
+async def explanations_status(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Get the status of commit explanation generation.
+    
+    Returns explanation counts (total, explained, pending), current job status,
+    and provider information for cost/rate limit awareness.
+    """
+    await _require_repository(db, repo_id)
+    
+    from prism.core.provider_management import get_rate_limiter
+    from prism.llm.provider import resolve_provider_selection
+    from prism.core.cost_estimation import get_budget_status
+    
+    # Get explanation counts
+    counts = await explanation_counts(repo_id)
+    
+    # Get the most recent explanation job
+    explanation_job = (
+        await db.execute(
+            select(AnalysisJob)
+            .where(
+                AnalysisJob.repository_id == repo_id,
+                AnalysisJob.job_type == JobType.EXPLAIN_COMMITS,
+            )
+            .order_by(AnalysisJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    
+    # Get provider info and rate limit status
+    selection = await resolve_provider_selection()
+    rate_limiter = get_rate_limiter()
+    provider_status = await rate_limiter.get_provider_status()
+    budget = await get_budget_status()
+    
+    return {
+        "repository_id": repo_id,
+        **counts,  # total, explained, pending
+        "explanation_running": bool(explanation_job and explanation_job.status.value in ("queued", "running")),
+        "explanation_status": explanation_job.status.value if explanation_job else "not_started",
+        "explanation_progress": explanation_job.progress if explanation_job else None,
+        "explanation_error": explanation_job.error_message if explanation_job else None,
+        "last_explanation": explanation_job.created_at.isoformat() if explanation_job else None,
+        "provider": {
+            "requested": selection.requested_provider,
+            "actual": selection.actual_provider,
+            "fallback_reason": selection.fallback_reason,
+            "status": provider_status.get(selection.actual_provider, {}) if selection.actual_provider else {},
+        },
+        "budget": budget,
+    }
+
+
 @router.get("/{repo_id}/commits/{commit_sha}")
 async def commit_detail(
     repo_id: str,

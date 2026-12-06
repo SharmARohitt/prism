@@ -145,6 +145,70 @@ export { handleRequest };
 
 
 @pytest.fixture
+def sample_csharp_code():
+    """Sample C# source code for indexing tests."""
+    return '''using System;
+using System.Collections.Generic;
+
+namespace UserService
+{
+    /// <summary>
+    /// Handles user authentication and management.
+    /// </summary>
+    public class UserManager
+    {
+        private readonly IUserRepository _repository;
+
+        public UserManager(IUserRepository repository)
+        {
+            _repository = repository;
+        }
+
+        /// <summary>
+        /// Authenticate a user with credentials.
+        /// </summary>
+        public bool Authenticate(string username, string password)
+        {
+            var user = _repository.FindByUsername(username);
+            if (user != null && VerifyPassword(password, user.PasswordHash))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Create an authentication token.
+        /// </summary>
+        public string CreateToken(int userId)
+        {
+            var token = System.Guid.NewGuid().ToString();
+            return token;
+        }
+
+        private bool VerifyPassword(string password, string hash)
+        {
+            return BCrypt.Net.BCrypt.Verify(password, hash);
+        }
+    }
+
+    public interface IUserRepository
+    {
+        User FindByUsername(string username);
+        void Save(User user);
+    }
+
+    public class User
+    {
+        public int Id { get; set; }
+        public string Username { get; set; }
+        public string PasswordHash { get; set; }
+    }
+}
+'''
+
+
+@pytest.fixture
 def mock_git_repo(tmp_path):
     """Create a temporary Git repository for testing."""
     import git

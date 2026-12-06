@@ -298,7 +298,6 @@ export default function LandingPage() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.ambient} aria-hidden="true" />
       <div className={styles.content}>
         {/* ── Hero ───────────────────────────────────────────── */}
         <section className={styles.hero} aria-labelledby="home-heading">
@@ -557,9 +556,11 @@ export default function LandingPage() {
                 <span className={styles.sectionIndex}>02 / YOUR WORKSPACE</span>
                 <h2 id="recent-heading">Recently connected</h2>
               </div>
-              <span className={styles.repoCount}>
-                {String(repos.length).padStart(2, "0")} REPOSITORIES
-              </span>
+              <div className={styles.repoHeaderActions}>
+                <span className={styles.repoCount}>
+                  {String(repos.length).padStart(2, "0")} REPOSITORIES
+                </span>
+              </div>
             </div>
             <div className={styles.repoList}>
               {repos.map(repo => (

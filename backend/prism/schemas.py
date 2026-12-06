@@ -84,20 +84,46 @@ class IndexVersionResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class IngestionStageStatus(BaseModel):
+    name: str
+    status: Literal[
+        "pending",
+        "running",
+        "complete",
+        "partially_complete",
+        "failed",
+        "unsupported",
+    ]
+    detail: str | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
 class IngestionStatusResponse(BaseModel):
     repository_id: str
     job_id: str
     job_type: str
-    status: str
+    status: str  # "queued", "running", "completed", "failed"
+    overall_status: str = "pending"
     progress: float
     commit_sha: str | None
     current_step: str | None
     languages_detected: dict[str, int]
     files_indexed: int
     symbols_indexed: int
+    relationships_indexed: int = 0
+    unsupported_languages: dict[str, int] = Field(default_factory=dict)
+    branches_discovered: int = 0
+    branches_accessible: int = 0  # Count of branches with is_accessible=True
+    stages: list[IngestionStageStatus] = Field(default_factory=list)
+    llm_status: dict[str, Any] = Field(default_factory=dict)
     errors: list[str]
     warnings: list[str]
     error_message: str | None
+    # Truthfulness fields: distinguish between "complete" and "actually useful"
+    has_symbols: bool = False  # True if symbols_indexed > 0
+    has_accessible_branches: bool = False  # True if branches_accessible > 0
+    indexing_status: Literal["complete", "partial", "failed", "pending"] = "pending"  # True indexing state
+    indexing_summary: str = ""  # Human-readable explanation of indexing state
 
 
 # ── Repository Overview ─────────────────────────────────────
@@ -114,6 +140,7 @@ class SymbolResponse(BaseModel):
     id: str
     name: str
     qualified_name: str | None
+    parent_symbol: str | None = None
     symbol_type: str
     file_path: str
     start_line: int
@@ -182,6 +209,8 @@ class RepositoryOverviewResponse(BaseModel):
     selected_branch: str
     branch_head_commit_sha: str | None
     analysis_current: bool
+    sync_state: str | None = None
+    sync_error: str | None = None
     storage: RepositoryStorageResponse
     languages: list[LanguageStat]
     total_files: int

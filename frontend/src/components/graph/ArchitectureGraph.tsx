@@ -19,102 +19,107 @@ import ReactFlow, {
 } from "reactflow";
 import "reactflow/dist/style.css";
 
-import { api } from "@/lib/api";
-import type { ArchGraphData, ArchGraphEdge, ArchGraphNode, CommitImpactGraph, GraphLevel } from "@/lib/graphTypes";
-import { NODE_TYPE_META, EDGE_TYPE_META, isCommitImpactGraph } from "@/lib/graphTypes";
-import {
-  GraphNodeComponent,
-  moduleAccent,
-  type GraphNodeData,
-} from "./GraphNodeComponent";
+import { api, type RepositoryOverview } from "@/lib/api";
+import type {
+  ArchGraphData,
+  ArchGraphEdge,
+  ArchGraphNode,
+  CommitImpactGraph,
+  RelationType,
+} from "@/lib/graphTypes";
+import { EDGE_TYPE_META, NODE_TYPE_META, isCommitImpactGraph } from "@/lib/graphTypes";
 import { GraphEdgeComponent } from "./GraphEdgeComponent";
 import { GraphHubComponent, type GraphHubData } from "./GraphHubComponent";
-import { GraphClusterComponent, type GraphClusterData } from "./GraphClusterComponent";
+import { ModuleBubbleNode, type ModuleBubbleData } from "./ModuleBubbleNode";
+import { FileBubbleNode, type FileBubbleData } from "./FileBubbleNode";
 import { NodeDetailsPanel } from "./NodeDetailsPanel";
 import { GraphSearch } from "./GraphSearch";
 import { GraphLegend } from "./GraphLegend";
+import { layoutWithElk, type ElkPoint } from "./elkLayout";
 import {
-  layoutWithElk,
-  offsetPoints,
-  type ElkPoint,
-  type PlacedNode,
-} from "./elkLayout";
+  buildRepoUniverseModel,
+  classifyFile,
+  computeCollapsedModuleDiameter,
+  computeFileBubbleDiameter,
+  packFileBubbles,
+  type FileCategory,
+  type ModuleSummary,
+  type RepoInsightsSummary,
+  type RepoUniverseModel,
+} from "./repoModel";
 import {
-  Loader2,
   AlertTriangle,
-  Layers,
-  FileCode,
-  Braces,
-  GitCommitHorizontal,
-  RefreshCw,
-  Maximize2,
-  ShieldAlert,
-  Info,
-  Sparkles,
-  MousePointerClick,
   ArrowRight,
+  Braces,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FileCode,
+  Filter,
+  GitCommitHorizontal,
+  Home,
+  Info,
+  Layers,
+  Loader2,
+  Maximize2,
+  MousePointerClick,
+  Orbit,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 import { cn, shortSha } from "@/lib/utils";
 
-// ── React Flow node/edge type maps ─────────────────────────
+export type ViewMode = "universe" | "modules" | "files" | "symbols";
+export type EdgeDensity = "smart" | "all" | "selected";
 
 const NODE_TYPES = {
-  custom: GraphNodeComponent,
+  moduleBubble: ModuleBubbleNode,
+  fileBubble: FileBubbleNode,
   hub: GraphHubComponent,
-  cluster: GraphClusterComponent,
 };
+
 const EDGE_TYPES = { custom: GraphEdgeComponent };
 
-// ── Sizing ─────────────────────────────────────────────────
-
-const MAP_NODE_W = 186;
-const MAP_NODE_H = 84;
+const MAX_FILES_PER_EXPANDED_MODULE = 32;
+const SYMBOL_NODE_W = 192;
+const SYMBOL_NODE_H = 54;
+const MODULE_BUBBLE_W = 186;
+const MODULE_BUBBLE_H = 148;
 const HUB_W = 236;
 const HUB_H = 148;
-const NODE_W = 176;
-const DENSE_NODE_W = 168;
-const NODE_H = 64;
-const CLUSTER_PAD = 16;
-const CLUSTER_HEADER = 38;
-const CLUSTER_PAD_BOTTOM = 10;
-const CLUSTER_GAP = 44;
-const MAX_ROW_WIDTH = 1460;
 
-const FILE_PER_AREA = 5;
-const FILE_AREA_LIMIT = 8;
-const SYMBOL_PER_AREA = 6;
-const SYMBOL_AREA_LIMIT = 8;
-
-interface BuiltGraph {
-  nodes: Node[];
-  edges: Edge[];
-  shownSymbols: number;
+export interface ExternalGraphCommand {
+  nonce: number;
+  type: "module" | "file";
+  target: string;
 }
 
-interface InnerLayout {
-  positions: Map<string, PlacedNode>;
-  points: Map<string, ElkPoint[]>;
-  width: number;
-  height: number;
+interface ArchitectureGraphProps {
+  repoId: string;
+  repoName?: string;
+  branch?: string;
+  commitSha?: string;
+  className?: string;
+  onInsightsChange?: (insights: RepoInsightsSummary | null, loading: boolean) => void;
+  externalCommand?: ExternalGraphCommand | null;
 }
 
-function degree(node: ArchGraphNode): number {
-  return (node.incoming_count ?? 0) + (node.outgoing_count ?? 0);
+export function ArchitectureGraph(props: ArchitectureGraphProps) {
+  return (
+    <ReactFlowProvider>
+      <ArchitectureGraphInner {...props} />
+    </ReactFlowProvider>
+  );
 }
 
-function shortPath(path: string | null): string {
-  if (!path) return "";
-  const parts = path.split("/");
-  return parts.length > 1 ? parts.slice(0, -1).join("/") : path;
-}
-
-function shortModule(module: string | null): string {
-  if (!module) return "Project root";
-  return module.split("/").filter(Boolean).pop() ?? module;
-}
-
-function makeEdge(edge: ArchGraphEdge, points: ElkPoint[] | null): Edge {
-  const color = EDGE_TYPE_META[edge.relation_type]?.color ?? "#5eead4";
+function makeEdge(
+  edge: ArchGraphEdge,
+  points: ElkPoint[] | null = null,
+  overrides?: { dimmed?: boolean; highlighted?: boolean; accent?: string },
+): Edge {
+  const color = overrides?.accent ?? EDGE_TYPE_META[edge.relation_type]?.color ?? "#5eead4";
   return {
     id: edge.id,
     source: edge.source,
@@ -133,8 +138,9 @@ function makeEdge(edge: ArchGraphEdge, points: ElkPoint[] | null): Edge {
       impact_kind: edge.impact_kind,
       dependency_hop: edge.dependency_hop,
       points,
-      dimmed: false,
-      highlighted: edge.impact_kind === "changed",
+      accent: overrides?.accent,
+      dimmed: overrides?.dimmed ?? false,
+      highlighted: overrides?.highlighted ?? edge.impact_kind === "changed",
     },
     markerEnd: {
       type: MarkerType.ArrowClosed,
@@ -145,435 +151,38 @@ function makeEdge(edge: ArchGraphEdge, points: ElkPoint[] | null): Edge {
   };
 }
 
-// ── Module view: the project flows into its areas ──────────
-//
-// ELK places the project card first, then the areas it contains, and routes
-// the links between areas around the cards instead of through them.
-
-function visibleModuleNodes(
-  data: ArchGraphData,
-  showDeadCode: boolean,
-  impactMode: boolean,
-): ArchGraphNode[] {
-  return data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
-}
-
-async function buildModuleLayout(
-  data: ArchGraphData,
-  repoName: string,
-  showDeadCode: boolean,
-  impactMode: boolean,
-): Promise<BuiltGraph> {
-  const modules = visibleModuleNodes(data, showDeadCode, impactMode);
-  if (modules.length === 0) return { nodes: [], edges: [], shownSymbols: 0 };
-  const moduleIds = new Set(modules.map((m) => m.id));
-
-  const realEdges = data.edges.filter(
-    (edge) => moduleIds.has(edge.source) && moduleIds.has(edge.target),
-  );
-  const spokes = modules.map((mod) => ({
-    id: `hub-${mod.id}`,
-    source: "__project__",
-    target: mod.id,
-  }));
-
-  const layout = await layoutWithElk(
-    [
-      { id: "__project__", width: HUB_W, height: HUB_H },
-      ...modules.map((mod) => ({ id: mod.id, width: MAP_NODE_W, height: MAP_NODE_H })),
-    ],
-    [...spokes, ...realEdges.map((e) => ({ id: e.id, source: e.source, target: e.target }))],
-    "DOWN",
-    40,
-  );
-
-  const hubPos = layout.nodes.get("__project__") ?? { x: 0, y: 0 };
-  const nodes: Node[] = [
-    {
-      id: "__project__",
-      type: "hub",
-      position: { x: hubPos.x, y: hubPos.y },
-      width: HUB_W,
-      height: HUB_H,
-      data: {
-        name: repoName || "This project",
-        areas: modules.length,
-        symbols: data.total_symbols,
-        files: data.total_files,
-        links: realEdges.length,
-      } satisfies GraphHubData,
-      style: { width: HUB_W, height: HUB_H },
-      draggable: false,
-      selectable: false,
-      zIndex: 2,
-    },
-  ];
-
-  modules.forEach((mod) => {
-    const pos = layout.nodes.get(mod.id);
-    if (!pos) return;
-    nodes.push({
-      id: mod.id,
-      type: "custom",
-      position: { x: pos.x, y: pos.y },
-      width: MAP_NODE_W,
-      height: MAP_NODE_H,
-      data: {
-        ...mod,
-        dimmed: false,
-        changed: Boolean(mod.is_changed),
-        selected: false,
-        is_possibly_dead: mod.is_possibly_dead ?? false,
-        accent: moduleAccent(mod.module ?? mod.label),
-        context: mod.language ?? shortModule(mod.module),
-      } satisfies GraphNodeData,
-      style: { width: MAP_NODE_W, height: MAP_NODE_H },
-      zIndex: 1,
-    });
-  });
-
-  const edges: Edge[] = [];
-
-  // The centre connects to every area, so the map still shows structure even
-  // when the analyser found no relationships between areas.
-  modules.forEach((mod) => {
-    const accent = moduleAccent(mod.module ?? mod.label);
-    const id = `hub-${mod.id}`;
-    edges.push({
-      id,
-      source: "__project__",
-      target: mod.id,
-      type: "custom",
-      data: {
-        relation_type: "contains",
-        evidence_class: "statically_verified",
-        source_file: null,
-        target_file: mod.file_path,
-        source_symbol: repoName,
-        target_symbol: mod.label,
-        accent,
-        points: layout.edgePoints.get(id) ?? null,
-        dimmed: false,
-        highlighted: false,
-        quiet: true,
-      },
-      markerEnd: { type: MarkerType.ArrowClosed, width: 8, height: 8, color: `${accent}88` },
-    });
-  });
-
-  realEdges.forEach((edge) => edges.push(makeEdge(edge, layout.edgePoints.get(edge.id) ?? null)));
-
-  return { nodes, edges, shownSymbols: 0 };
-}
-
-// ── File/symbol view: one island per area, ELK inside islands ─
-
-function gridInner(members: ArchGraphNode[], nodeW: number): InnerLayout {
-  const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(members.length))));
-  const gapX = 14;
-  const gapY = 12;
-  const positions = new Map<string, PlacedNode>();
-  members.forEach((member, i) => {
-    positions.set(member.id, {
-      x: CLUSTER_PAD + (i % cols) * (nodeW + gapX),
-      y: CLUSTER_PAD + Math.floor(i / cols) * (NODE_H + gapY),
-      width: nodeW,
-      height: NODE_H,
-    });
-  });
-  const rows = Math.ceil(members.length / cols);
-  return {
-    positions,
-    points: new Map(),
-    width: cols * nodeW + (cols - 1) * gapX + CLUSTER_PAD * 2,
-    height: rows * NODE_H + (rows - 1) * gapY + CLUSTER_PAD * 2,
-  };
-}
-
-async function buildClusterLayout(
-  data: ArchGraphData,
-  level: GraphLevel,
-  showDeadCode: boolean,
-  impactMode: boolean,
-  focusMode: boolean = false,
-): Promise<BuiltGraph> {
-  const allVisible = data.nodes.filter((n) => showDeadCode || impactMode || !n.is_possibly_dead);
-
-  // In focus mode, build the cross-area edge set first, then filter to only
-  // nodes with cross-area connections. This gives an instant skeleton of the
-  // architecture without clutter.
-  let visible = allVisible;
-  if (focusMode && !impactMode) {
-    const crossAreaSet = new Set<string>();
-    for (const edge of data.edges) {
-      const srcModule = data.nodes.find((n) => n.id === edge.source)?.module;
-      const tgtModule = data.nodes.find((n) => n.id === edge.target)?.module;
-      if (srcModule && tgtModule && srcModule !== tgtModule) {
-        crossAreaSet.add(edge.source);
-        crossAreaSet.add(edge.target);
-      }
-    }
-    // Fall back to all visible if no cross-area edges exist (e.g. single-module repo)
-    const focused = allVisible.filter((n) => crossAreaSet.has(n.id));
-    visible = focused.length > 0 ? focused : allVisible;
-  }
-  const nodeW = level === "symbol" ? DENSE_NODE_W : NODE_W;
-
-  const groups = new Map<string, ArchGraphNode[]>();
-  for (const node of visible) {
-    const key = node.module || "(project root)";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(node);
-  }
-
-  // Rank areas so the busiest ones are always on screen, then cap how much
-  // each area contributes. Without the cap a single dense folder turns the
-  // picture into a wall of cards.
-  //
-  // Within each area, rank nodes by importance:
-  //   1. Nodes with cross-module edges (they connect the architecture)
-  //   2. Security-sensitive nodes (they matter to reviewers)
-  //   3. Highest degree (most connected within the area)
-  //
-  // The rest are hidden and shown as a "+N more" count so reviewers know
-  // how much is not visible without being overwhelmed by it.
-  const perArea = level === "symbol" ? SYMBOL_PER_AREA : FILE_PER_AREA;
-  const areaLimit = level === "symbol" ? SYMBOL_AREA_LIMIT : FILE_AREA_LIMIT;
-
-  // Build a set of node IDs that have at least one cross-area edge
-  const crossAreaNodes = new Set<string>();
-  for (const edge of data.edges) {
-    const srcModule = data.nodes.find((n) => n.id === edge.source)?.module;
-    const tgtModule = data.nodes.find((n) => n.id === edge.target)?.module;
-    if (srcModule && tgtModule && srcModule !== tgtModule) {
-      crossAreaNodes.add(edge.source);
-      crossAreaNodes.add(edge.target);
-    }
-  }
-
-  function nodeScore(n: ArchGraphNode): number {
-    return (
-      (crossAreaNodes.has(n.id) ? 100 : 0) +
-      (n.is_security_sensitive ? 50 : 0) +
-      (n.is_changed ? 30 : 0) +
-      (degree(n) * 2) +
-      (n.symbol_count ?? 0)
-    );
-  }
-
-  const ranked = [...groups.entries()]
-    .map(([module, members]) => {
-      const sorted = [...members].sort((a, b) => nodeScore(b) - nodeScore(a));
-      return {
-        module,
-        members: sorted.slice(0, perArea),
-        hidden: Math.max(0, sorted.length - perArea),
-        total: sorted.length,
-      };
-    })
-    .sort((a, b) => {
-      // Areas with cross-module connections come first
-      const aCross = a.members.filter((m) => crossAreaNodes.has(m.id)).length;
-      const bCross = b.members.filter((m) => crossAreaNodes.has(m.id)).length;
-      return bCross - aCross || b.total - a.total || a.module.localeCompare(b.module);
-    })
-    .slice(0, areaLimit);
-
-  for (const group of ranked) {
-    group.members = group.members.slice(0, perArea);
-  }
-
-  const groupOf = new Map<string, string>();
-  for (const group of ranked) {
-    for (const member of group.members) groupOf.set(member.id, group.module);
-  }
-
-  const relatedEdges = data.edges.filter(
-    (edge) => groupOf.has(edge.source) && groupOf.has(edge.target),
-  );
-
-  const nodes: Node[] = [];
-  const edges: Edge[] = [];
-  let cursorX = 0;
-  let cursorY = 0;
-  let rowHeight = 0;
-  let shown = 0;
-
-  for (const group of ranked) {
-    const module = group.module;
-    const color = moduleAccent(module);
-    const memberIds = new Set(group.members.map((m) => m.id));
-    const innerEdges = relatedEdges.filter(
-      (edge) => memberIds.has(edge.source) && memberIds.has(edge.target),
-    );
-
-    // ElK is only useful where there are links to route; an island of
-    // unrelated files reads better as a compact grid.
-    let inner: InnerLayout;
-    if (innerEdges.length > 0) {
-      const elk = await layoutWithElk(
-        group.members.map((m) => ({ id: m.id, width: nodeW, height: NODE_H })),
-        innerEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
-        "DOWN",
-        CLUSTER_PAD,
-      );
-      inner = {
-        positions: elk.nodes,
-        points: elk.edgePoints,
-        width: elk.width,
-        height: elk.height,
-      };
-    } else {
-      inner = gridInner(group.members, nodeW);
-    }
-
-    const width = Math.max(inner.width + 8, 190);
-    const height = CLUSTER_HEADER + inner.height + CLUSTER_PAD_BOTTOM;
-
-    if (cursorX > 0 && cursorX + width > MAX_ROW_WIDTH) {
-      cursorX = 0;
-      cursorY += rowHeight + CLUSTER_GAP;
-      rowHeight = 0;
-    }
-
-    nodes.push({
-      id: `cluster:${module}`,
-      type: "cluster",
-      position: { x: cursorX, y: cursorY },
-      width,
-      height,
-      data: {
-        title: shortModule(module),
-        subtitle: module,
-        color,
-        count: group.members.length,
-        hidden_count: group.hidden ?? 0,
-        total: group.total ?? group.members.length,
-        width,
-        height,
-      } satisfies GraphClusterData,
-      style: { width, height },
-      draggable: false,
-      selectable: false,
-      connectable: false,
-      zIndex: 0,
-    });
-
-    for (const node of group.members) {
-      const pos = inner.positions.get(node.id);
-      if (!pos) continue;
-      nodes.push({
-        id: node.id,
-        type: "custom",
-        position: { x: cursorX + pos.x, y: cursorY + CLUSTER_HEADER + pos.y },
-        width: nodeW,
-        height: NODE_H,
-        data: {
-          ...node,
-          dimmed: false,
-          changed: Boolean(node.is_changed),
-          selected: false,
-          is_possibly_dead: node.is_possibly_dead ?? false,
-          accent: color,
-          context:
-            level === "file"
-              ? shortPath(node.file_path)
-              : (node.file_path?.split("/").pop() ?? ""),
-        } satisfies GraphNodeData,
-        style: { width: nodeW, height: NODE_H },
-        zIndex: 1,
-      });
-    }
-
-    for (const edge of innerEdges) {
-      const points = inner.points.get(edge.id);
-      edges.push(
-        makeEdge(
-          edge,
-          points ? offsetPoints(points, cursorX, cursorY + CLUSTER_HEADER) : null,
-        ),
-      );
-    }
-
-    cursorX += width + CLUSTER_GAP;
-    rowHeight = Math.max(rowHeight, height);
-    shown += group.members.length;
-  }
-
-  // Links that cross islands are not projected onto the islands; a curve from
-  // card to card is enough and stays readable at every zoom level.
-  for (const edge of relatedEdges) {
-    if (groupOf.get(edge.source) === groupOf.get(edge.target)) continue;
-    edges.push(makeEdge(edge, null));
-  }
-
-  return { nodes, edges, shownSymbols: level === "symbol" ? shown : 0 };
-}
-
-// ── Level config ───────────────────────────────────────────
-
-const LEVELS: { id: GraphLevel; label: string; icon: React.ReactNode; description: string }[] = [
-  {
-    id: "module",
-    label: "Map",
-    icon: <Layers className="h-3.5 w-3.5" />,
-    description: "The whole project as areas around its centre",
-  },
-  {
-    id: "file",
-    label: "Files",
-    icon: <FileCode className="h-3.5 w-3.5" />,
-    description: "Files grouped by area, with links between them",
-  },
-  {
-    id: "symbol",
-    label: "Parts",
-    icon: <Braces className="h-3.5 w-3.5" />,
-    description: "The most connected functions, classes and methods",
-  },
-];
-
-const EMPTY_COPY: Record<GraphLevel, { title: string; hint: string }> = {
-  module: {
-    title: "No folders to map yet.",
-    hint: "Wait for indexing to finish, then press refresh.",
-  },
-  file: {
-    title: "This project has no files to show yet.",
-    hint: "Wait for indexing to finish, or open the Map view.",
-  },
-  symbol: {
-    title: "No functions or classes were found here.",
-    hint: "The Map view still shows how this project is organised.",
-  },
-};
-
-// ── Main component ─────────────────────────────────────────
-
-interface ArchitectureGraphProps {
-  repoId: string;
-  repoName?: string;
-  branch?: string;
-  commitSha?: string;
-  className?: string;
-}
-
-export function ArchitectureGraph({ repoId, repoName = "", branch, commitSha, className }: ArchitectureGraphProps) {
-  return (
-    <ReactFlowProvider>
-      <ArchitectureGraphInner repoId={repoId} repoName={repoName} branch={branch} commitSha={commitSha} className={className} />
-    </ReactFlowProvider>
-  );
-}
-
-function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, className }: ArchitectureGraphProps) {
+function ArchitectureGraphInner({
+  repoId,
+  repoName = "",
+  branch,
+  commitSha,
+  className,
+  onInsightsChange,
+  externalCommand,
+}: ArchitectureGraphProps) {
   const { fitView } = useReactFlow();
 
-  const [level, setLevel] = useState<GraphLevel>(commitSha ? "file" : "module");
-  const [limit, setLimit] = useState(300);
-  const requestKey = JSON.stringify([repoId, branch, commitSha, level, limit]);
-  const [graphState, setGraphState] = useState<{ key: string; data: ArchGraphData | CommitImpactGraph } | null>(null);
-  const [requestStatus, setRequestStatus] = useState({ key: requestKey, loading: true, error: null as string | null });
+  const [viewMode, setViewMode] = useState<ViewMode>(commitSha ? "files" : "universe");
+  const [focusedModule, setFocusedModule] = useState<string | null>(null);
+  const [focusedFile, setFocusedFile] = useState<string | null>(null);
+  const [expandedModules, setExpandedModules] = useState<Set<string>>(() => new Set());
+  const [fileCategoryFilter, setFileCategoryFilter] = useState<FileCategory | "all">("all");
+  const [relationFilter, setRelationFilter] = useState<RelationType | "all">("all");
+  const [edgeDensity, setEdgeDensity] = useState<EdgeDensity>("smart");
+
+  const scopeKey = JSON.stringify([repoId, branch, commitSha]);
+  const [rawState, setRawState] = useState<{
+    key: string;
+    overview: RepositoryOverview | null;
+    moduleGraph: ArchGraphData | null;
+    fileGraph: ArchGraphData | CommitImpactGraph | null;
+    symbolGraph: ArchGraphData | null;
+  } | null>(null);
+  const [fetchStatus, setFetchStatus] = useState({
+    key: scopeKey,
+    loading: Boolean(branch),
+    error: null as string | null,
+  });
   const [layingOut, setLayingOut] = useState(false);
 
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -581,147 +190,599 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
   const [layoutTick, setLayoutTick] = useState(0);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [showDeadCode, setShowDeadCode] = useState(false);
-  // Focus mode: only show nodes with cross-module connections — instant
-  // clarity for large repos. Can be toggled off to see all nodes.
-  const [focusMode, setFocusMode] = useState(false);
-  const [shownSymbols, setShownSymbols] = useState(0);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+
   const canvasRef = useRef<HTMLDivElement>(null);
-  const graphRequestRef = useRef(0);
-  const requestKeyRef = useRef(requestKey);
-  requestKeyRef.current = requestKey;
-  const graphData = graphState?.key === requestKey ? graphState.data : null;
-  const loading = Boolean(branch) && (requestStatus.key !== requestKey || requestStatus.loading);
-  const error = requestStatus.key === requestKey ? requestStatus.error : null;
+  const requestRef = useRef(0);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const lastCommandNonceRef = useRef(0);
 
-  const fitOptions = useMemo(
-    () => ({ padding: level === "module" ? 0.14 : 0.08, maxZoom: 1.05, duration: 0 }),
-    [level],
-  );
+  const activeData = rawState?.key === scopeKey ? rawState : null;
+  const loading = Boolean(branch) && (fetchStatus.key !== scopeKey || fetchStatus.loading);
+  const error = fetchStatus.key === scopeKey ? fetchStatus.error : null;
 
-  // The toolbar wraps to two rows as text settles, which changes the canvas
-  // height after the first fit. Re-fit whenever the canvas actually resizes.
+  // Fetch overview + module + file + symbol graphs in parallel for this snapshot
   useEffect(() => {
-    const el = canvasRef.current;
-    if (!el) return;
-    let lastW = el.clientWidth;
-    let lastH = el.clientHeight;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const w = el.clientWidth;
-        const h = el.clientHeight;
-        if (Math.abs(w - lastW) < 4 && Math.abs(h - lastH) < 4) return;
-        lastW = w;
-        lastH = h;
-        fitView(fitOptions);
-      });
-    });
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [fitView, fitOptions]);
+    const requestId = ++requestRef.current;
+    setSelectedNodeId(null);
+    setHoveredNodeId(null);
+    setFocusedModule(null);
+    setFocusedFile(null);
+    setFileCategoryFilter("all");
+    setRelationFilter("all");
 
-  // React Flow measures nodes after they render, so wait a frame before
-  // framing the finished layout.
-  useEffect(() => {
-    if (layoutTick === 0) return;
-    let raf = 0;
-    const timer = window.setTimeout(() => {
-      raf = requestAnimationFrame(() => {
-        raf = requestAnimationFrame(() => fitView(fitOptions));
-      });
-    }, 60);
-    return () => {
-      window.clearTimeout(timer);
-      cancelAnimationFrame(raf);
-    };
-  }, [layoutTick, fitView, fitOptions]);
-
-  // ── Fetch graph data ──────────────────────────────────────
-
-  const fetchGraph = useCallback(
-    async (lvl: GraphLevel) => {
-      const requestId = ++graphRequestRef.current;
-      const key = JSON.stringify([repoId, branch, commitSha, lvl, limit]);
-      setGraphState(null);
-      setNodes([]);
-      setEdges([]);
-      setSelectedNodeId(null);
-      setLayingOut(false);
-      if (!branch) {
-        setRequestStatus({ key, loading: false, error: null });
-        return;
-      }
-      setRequestStatus({ key, loading: true, error: null });
-      try {
-        const scope = { branch, commitSha };
-        const data = commitSha
-          ? await api.getCommitImpact(repoId, commitSha, branch, limit)
-          : await api.getArchitectureGraph(repoId, lvl, limit, scope);
-        if (requestId !== graphRequestRef.current || key !== requestKeyRef.current) return;
-        setLayingOut(true);
-        setGraphState({ key, data });
-        setRequestStatus({ key, loading: false, error: null });
-      } catch (e) {
-        if (requestId !== graphRequestRef.current || key !== requestKeyRef.current) return;
-        setRequestStatus({ key, loading: false, error: e instanceof Error ? e.message : "Failed to load graph" });
-      }
-    },
-    [repoId, branch, commitSha, limit],
-  );
-
-  useEffect(() => {
-    if (commitSha) setLevel("file");
-  }, [commitSha]);
-
-  useEffect(() => {
-    fetchGraph(level);
-  }, [level, fetchGraph]);
-
-  useEffect(() => () => {
-    graphRequestRef.current += 1;
-  }, []);
-
-  // Parts with no detected links are hidden by default. If the index found no
-  // links at all, hiding them would leave an empty picture, so show them.
-  useEffect(() => {
-    if (!graphData || showDeadCode || commitSha) return;
-    if (level !== "symbol" || graphData.level !== level) return;
-    const linked = graphData.nodes.filter((n) => degree(n) > 0).length;
-    if (linked === 0 && graphData.nodes.length > 0) setShowDeadCode(true);
-  }, [graphData, showDeadCode, level, commitSha]);
-
-  // ── Build the layout for the current level ────────────────
-
-  useEffect(() => {
-    if (!graphData) return;
-    if (graphData.level !== level) {
-      setLayingOut(false);
+    if (!branch) {
+      setRawState(null);
+      setFetchStatus({ key: scopeKey, loading: false, error: null });
+      onInsightsChange?.(null, false);
       return;
     }
+
+    setFetchStatus({ key: scopeKey, loading: true, error: null });
+    onInsightsChange?.(null, true);
+
+    const scope = { branch, commitSha };
+    const load = async () => {
+      try {
+        const [overviewRes, modRes, fileRes, symRes] = await Promise.all([
+          api.getOverview(repoId, branch).catch(() => null),
+          commitSha
+            ? Promise.resolve(null)
+            : api.getArchitectureGraph(repoId, "module", 1000, scope),
+          commitSha
+            ? api.getCommitImpact(repoId, commitSha, branch, 1000)
+            : api.getArchitectureGraph(repoId, "file", 1500, scope),
+          commitSha
+            ? Promise.resolve(null)
+            : api.getArchitectureGraph(repoId, "symbol", 2000, scope).catch(() => null),
+        ]);
+
+        if (requestId !== requestRef.current || scopeKey !== scopeKeyRef.current) return;
+
+        setRawState({
+          key: scopeKey,
+          overview: overviewRes,
+          moduleGraph: modRes,
+          fileGraph: fileRes,
+          symbolGraph: symRes,
+        });
+        setFetchStatus({ key: scopeKey, loading: false, error: null });
+      } catch (e) {
+        if (requestId !== requestRef.current || scopeKey !== scopeKeyRef.current) return;
+        setFetchStatus({
+          key: scopeKey,
+          loading: false,
+          error: e instanceof Error ? e.message : "Failed to load repository architecture",
+        });
+        onInsightsChange?.(null, false);
+      }
+    };
+
+    void load();
+    return () => {
+      requestRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, branch, commitSha, scopeKey, refreshToken]);
+
+  useEffect(() => {
+    if (commitSha) setViewMode("files");
+  }, [commitSha]);
+
+  // Build unified model from loaded datasets
+  const model: RepoUniverseModel | null = useMemo(() => {
+    if (!activeData?.fileGraph && !activeData?.moduleGraph) return null;
+    return buildRepoUniverseModel({
+      overview: activeData.overview,
+      moduleGraph: activeData.moduleGraph,
+      fileGraph: activeData.fileGraph,
+      symbolGraph: activeData.symbolGraph,
+    });
+  }, [activeData]);
+
+  // Notify parent page of repository insights
+  useEffect(() => {
+    onInsightsChange?.(model?.insights ?? null, loading);
+  }, [model, loading, onInsightsChange]);
+
+  // Smart default expansion when model loads: expand top modules on medium repos
+  useEffect(() => {
+    if (!model) return;
+    const totalFiles = model.insights.totalFiles;
+    const initial = new Set<string>();
+    const autoCount = totalFiles <= 80 ? model.modules.length : totalFiles <= 250 ? 6 : 4;
+    for (const m of model.modules.slice(0, autoCount)) {
+      initial.add(m.path);
+    }
+    setExpandedModules(initial);
+  }, [model]);
+
+  const toggleModuleExpand = useCallback((modulePath: string) => {
+    setExpandedModules((prev) => {
+      const next = new Set(prev);
+      if (next.has(modulePath)) next.delete(modulePath);
+      else next.add(modulePath);
+      return next;
+    });
+  }, []);
+
+  const drillIntoModule = useCallback((modulePath: string) => {
+    setFocusedModule(modulePath);
+    setFocusedFile(null);
+    setExpandedModules((prev) => new Set([...prev, modulePath]));
+    setViewMode("universe");
+    setSelectedNodeId(`mod:${modulePath}`);
+  }, []);
+
+  const expandFileInternals = useCallback(
+    (filePath: string) => {
+      const fileNode = model?.fileByPath.get(filePath);
+      if (fileNode?.module) {
+        setFocusedModule(fileNode.module);
+      }
+      setFocusedFile(filePath);
+      setViewMode("symbols");
+      setSelectedNodeId(`file:${filePath}`);
+    },
+    [model],
+  );
+
+  // Handle hotspot clicks from RepoInsightsPanel
+  useEffect(() => {
+    if (!externalCommand || externalCommand.nonce === lastCommandNonceRef.current || !model) return;
+    lastCommandNonceRef.current = externalCommand.nonce;
+    if (externalCommand.type === "module") {
+      drillIntoModule(externalCommand.target);
+    } else if (externalCommand.type === "file") {
+      const fileNode = model.fileById.get(externalCommand.target);
+      if (fileNode?.module) {
+        setExpandedModules((prev) => new Set([...prev, fileNode.module!]));
+      }
+      setFocusedFile(null);
+      if (viewMode === "modules" || viewMode === "symbols") setViewMode("universe");
+      setSelectedNodeId(externalCommand.target);
+    }
+  }, [externalCommand, model, drillIntoModule, viewMode]);
+
+  // ── Layout Builder across all 4 hierarchy levels ───────────
+
+  useEffect(() => {
+    if (!model) {
+      setNodes([]);
+      setEdges([]);
+      return;
+    }
+
     let cancelled = false;
     setLayingOut(true);
 
-    const build =
-      level === "module"
-        ? buildModuleLayout(graphData, repoName, showDeadCode, Boolean(commitSha))
-        : buildClusterLayout(graphData, level, showDeadCode, Boolean(commitSha), focusMode);
+    const buildLayout = async () => {
+      const nextNodes: Node[] = [];
+      let nextEdges: Edge[] = [];
 
-    build
-      .then((layout) => {
+      // Filter modules if focusedModule is active
+      const scopedModules = focusedModule
+        ? model.modules.filter((m) => m.path === focusedModule)
+        : model.modules;
+
+      // ── LEVEL 4 / SYMBOL MODE ────────────────────────────────
+      if (viewMode === "symbols") {
+        const targetSymbols = focusedFile
+          ? model.symbolsByFilePath.get(focusedFile) ?? []
+          : (activeData?.symbolGraph?.nodes ?? []).filter((s) =>
+              focusedModule ? s.module === focusedModule : true,
+            );
+
+        const visibleSymbols = targetSymbols.slice(0, 80);
+        const visibleIds = new Set(visibleSymbols.map((s) => s.id));
+
+        const symEdges = model.symbolEdges.filter((e) => {
+          if (!visibleIds.has(e.source) || !visibleIds.has(e.target)) return false;
+          if (relationFilter !== "all" && e.relation_type !== relationFilter) return false;
+          return true;
+        });
+
+        // Group methods under parent classes cleanly or run ELK over symbols
+        if (visibleSymbols.length > 0) {
+          const layout = await layoutWithElk(
+            visibleSymbols.map((s) => ({ id: s.id, width: SYMBOL_NODE_W, height: SYMBOL_NODE_H })),
+            symEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+            "DOWN",
+            36,
+          );
+
+          // Wrap in a parent container bubble if viewing a single file
+          let offsetX = 0;
+          let offsetY = 0;
+          if (focusedFile) {
+            const fileNode = model.fileByPath.get(focusedFile);
+            const enc = classifyFile(focusedFile, fileNode?.language);
+            const containerW = Math.max(360, layout.width + 48);
+            const containerH = Math.max(240, layout.height + 84);
+            offsetX = 24;
+            offsetY = 58;
+
+            nextNodes.push({
+              id: `file-container:${focusedFile}`,
+              type: "moduleBubble",
+              position: { x: 0, y: 0 },
+              width: containerW,
+              height: containerH,
+              data: {
+                moduleId: `file:${focusedFile}`,
+                name: focusedFile.split("/").pop() ?? focusedFile,
+                path: focusedFile,
+                color: enc.color,
+                fileCount: 1,
+                visibleFileCount: visibleSymbols.length,
+                hiddenFileCount: Math.max(0, targetSymbols.length - visibleSymbols.length),
+                symbolCount: visibleSymbols.length,
+                classCount: visibleSymbols.filter((s) => s.type === "class").length,
+                functionCount: visibleSymbols.filter((s) => s.type === "function").length,
+                methodCount: visibleSymbols.filter((s) => s.type === "method").length,
+                incomingCount: fileNode?.incoming_count ?? 0,
+                outgoingCount: fileNode?.outgoing_count ?? 0,
+                isExpanded: true,
+                isSecuritySensitive: Boolean(fileNode?.is_security_sensitive),
+                isChanged: Boolean(fileNode?.is_changed),
+                languages: fileNode?.language ? [fileNode.language] : [],
+                width: containerW,
+                height: containerH,
+              } satisfies ModuleBubbleData,
+              style: { width: containerW, height: containerH },
+              draggable: false,
+              selectable: false,
+              zIndex: 0,
+            });
+          }
+
+          for (const sym of visibleSymbols) {
+            const pos = layout.nodes.get(sym.id) ?? { x: 0, y: 0, width: SYMBOL_NODE_W, height: SYMBOL_NODE_H };
+            nextNodes.push({
+              id: sym.id,
+              type: "fileBubble",
+              position: { x: pos.x + offsetX, y: pos.y + offsetY },
+              width: SYMBOL_NODE_W,
+              height: SYMBOL_NODE_H,
+              data: {
+                ...sym,
+                diameter: SYMBOL_NODE_W,
+                selected: sym.id === selectedNodeId,
+                dimmed: false,
+              } satisfies FileBubbleData,
+              style: { width: SYMBOL_NODE_W, height: SYMBOL_NODE_H },
+              zIndex: 2,
+            });
+          }
+
+          nextEdges = symEdges.map((e) =>
+            makeEdge(
+              e,
+              layout.edgePoints.get(e.id)?.map((pt) => ({ x: pt.x + offsetX, y: pt.y + offsetY })) ?? null,
+            ),
+          );
+        }
+
+        return { nextNodes, nextEdges };
+      }
+
+      // ── LEVEL 2 / MODULES ARCHITECTURE MAP ───────────────────
+      if (viewMode === "modules") {
+        const modNodes = scopedModules;
+        const modIds = new Set(modNodes.map((m) => m.id));
+        const modEdges = model.moduleEdges.filter((e) => {
+          if (!modIds.has(e.source) || !modIds.has(e.target)) return false;
+          if (relationFilter !== "all" && e.relation_type !== relationFilter) return false;
+          return true;
+        });
+
+        const spokes = modNodes.map((m) => ({
+          id: `hub-${m.id}`,
+          source: "__project__",
+          target: m.id,
+        }));
+
+        const layout = await layoutWithElk(
+          [
+            { id: "__project__", width: HUB_W, height: HUB_H },
+            ...modNodes.map((m) => ({ id: m.id, width: MODULE_BUBBLE_W, height: MODULE_BUBBLE_H })),
+          ],
+          [...spokes, ...modEdges.map((e) => ({ id: e.id, source: e.source, target: e.target }))],
+          "DOWN",
+          42,
+        );
+
+        const hubPos = layout.nodes.get("__project__") ?? { x: 0, y: 0 };
+        nextNodes.push({
+          id: "__project__",
+          type: "hub",
+          position: { x: hubPos.x, y: hubPos.y },
+          width: HUB_W,
+          height: HUB_H,
+          data: {
+            name: repoName || "Repository",
+            areas: modNodes.length,
+            symbols: model.insights.totalSymbols,
+            files: model.insights.totalFiles,
+            links: modEdges.length,
+          } satisfies GraphHubData,
+          style: { width: HUB_W, height: HUB_H },
+          draggable: false,
+          selectable: false,
+          zIndex: 2,
+        });
+
+        for (const mod of modNodes) {
+          const pos = layout.nodes.get(mod.id) ?? { x: 0, y: 0 };
+          nextNodes.push({
+            id: mod.id,
+            type: "moduleBubble",
+            position: { x: pos.x, y: pos.y },
+            width: MODULE_BUBBLE_W,
+            height: MODULE_BUBBLE_H,
+            data: {
+              moduleId: mod.id,
+              name: mod.name,
+              path: mod.path,
+              color: mod.dominantColor,
+              fileCount: mod.fileCount,
+              visibleFileCount: mod.fileCount,
+              hiddenFileCount: 0,
+              symbolCount: mod.symbolCount,
+              classCount: mod.classCount,
+              functionCount: mod.functionCount,
+              methodCount: mod.methodCount,
+              incomingCount: mod.incomingCount,
+              outgoingCount: mod.outgoingCount,
+              isExpanded: false,
+              isSecuritySensitive: mod.isSecuritySensitive,
+              isChanged: mod.isChanged,
+              languages: mod.languages,
+              width: MODULE_BUBBLE_W,
+              height: MODULE_BUBBLE_H,
+              onToggleExpand: () => drillIntoModule(mod.path),
+            } satisfies ModuleBubbleData,
+            style: { width: MODULE_BUBBLE_W, height: MODULE_BUBBLE_H },
+            draggable: false,
+            zIndex: 1,
+          });
+        }
+
+        for (const mod of modNodes) {
+          const id = `hub-${mod.id}`;
+          nextEdges.push(
+            makeEdge(
+              {
+                id,
+                source: "__project__",
+                target: mod.id,
+                relation_type: "contains",
+                evidence_class: "statically_verified",
+                line_number: null,
+                source_file: null,
+                target_file: mod.path,
+                source_symbol: repoName || "Repository",
+                target_symbol: mod.name,
+                evidence: null,
+                relationship_count: mod.fileCount,
+              },
+              layout.edgePoints.get(id) ?? null,
+              { accent: mod.dominantColor },
+            ),
+          );
+        }
+
+        for (const e of modEdges) {
+          nextEdges.push(makeEdge(e, layout.edgePoints.get(e.id) ?? null));
+        }
+
+        return { nextNodes, nextEdges };
+      }
+
+      // ── LEVEL 2 + 3: UNIVERSE / FILES NESTED BUBBLE VIEW ────
+      const forceAllExpanded = viewMode === "files" || Boolean(focusedModule) || Boolean(commitSha);
+      const moduleFilterSet = new Set<string>();
+      const containerSpecs: Array<{
+        mod: ModuleSummary;
+        expanded: boolean;
+        width: number;
+        height: number;
+        visibleFiles: ArchGraphNode[];
+        hiddenCount: number;
+        packed: ReturnType<typeof packFileBubbles> | null;
+      }> = [];
+
+      // Filter files by extension category if active
+      for (const mod of scopedModules) {
+        const filteredFiles =
+          fileCategoryFilter === "all"
+            ? mod.files
+            : mod.files.filter(
+                (f) => classifyFile(f.file_path, f.language).category === fileCategoryFilter,
+              );
+
+        if (fileCategoryFilter !== "all" && filteredFiles.length === 0) continue;
+
+        const isExpanded = forceAllExpanded || expandedModules.has(mod.path);
+        const cap = focusedModule ? 80 : MAX_FILES_PER_EXPANDED_MODULE;
+        const visibleFiles = isExpanded ? filteredFiles.slice(0, cap) : [];
+        const hiddenCount = isExpanded ? Math.max(0, filteredFiles.length - cap) : 0;
+
+        let width: number;
+        let height: number;
+        let packed: ReturnType<typeof packFileBubbles> | null = null;
+
+        if (isExpanded && visibleFiles.length > 0) {
+          packed = packFileBubbles(visibleFiles, 48, 22, 12);
+          width = packed.width;
+          height = packed.height;
+        } else {
+          const d = computeCollapsedModuleDiameter(mod);
+          width = d;
+          height = d;
+        }
+
+        moduleFilterSet.add(mod.id);
+        containerSpecs.push({
+          mod,
+          expanded: isExpanded && visibleFiles.length > 0,
+          width,
+          height,
+          visibleFiles,
+          hiddenCount,
+          packed,
+        });
+      }
+
+      // Arrange module containers cleanly without overlap using ELK
+      const containerEdges = model.moduleEdges.filter(
+        (e) => moduleFilterSet.has(e.source) && moduleFilterSet.has(e.target),
+      );
+
+      let containerPositions = new Map<string, { x: number; y: number }>();
+      if (containerSpecs.length > 0) {
+        const elkLayout = await layoutWithElk(
+          containerSpecs.map((c) => ({ id: c.mod.id, width: c.width, height: c.height })),
+          containerEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+          "RIGHT",
+          36,
+        );
+        for (const spec of containerSpecs) {
+          const p = elkLayout.nodes.get(spec.mod.id);
+          if (p) containerPositions.set(spec.mod.id, { x: p.x, y: p.y });
+        }
+      }
+
+      const visibleFileIds = new Set<string>();
+      const fileModuleMap = new Map<string, string>();
+      const collapsedModuleOfFile = new Map<string, string>();
+
+      for (const spec of containerSpecs) {
+        const mod = spec.mod;
+        const pos = containerPositions.get(mod.id) ?? { x: 0, y: 0 };
+
+        nextNodes.push({
+          id: mod.id,
+          type: "moduleBubble",
+          position: pos,
+          width: spec.width,
+          height: spec.height,
+          data: {
+            moduleId: mod.id,
+            name: mod.name,
+            path: mod.path,
+            color: mod.dominantColor,
+            fileCount: mod.fileCount,
+            visibleFileCount: spec.visibleFiles.length,
+            hiddenFileCount: spec.hiddenCount,
+            symbolCount: mod.symbolCount,
+            classCount: mod.classCount,
+            functionCount: mod.functionCount,
+            methodCount: mod.methodCount,
+            incomingCount: mod.incomingCount,
+            outgoingCount: mod.outgoingCount,
+            isExpanded: spec.expanded,
+            isSecuritySensitive: mod.isSecuritySensitive,
+            isChanged: mod.isChanged,
+            languages: mod.languages,
+            width: spec.width,
+            height: spec.height,
+            selected: mod.id === selectedNodeId,
+            onToggleExpand: forceAllExpanded ? undefined : toggleModuleExpand,
+            onDrillDown: focusedModule ? undefined : drillIntoModule,
+          } satisfies ModuleBubbleData,
+          style: { width: spec.width, height: spec.height },
+          draggable: false,
+          zIndex: 0,
+        });
+
+        if (spec.expanded && spec.packed) {
+          const itemById = new Map(spec.packed.items.map((it) => [it.id, it]));
+          for (const file of spec.visibleFiles) {
+            const p = itemById.get(file.id);
+            if (!p) continue;
+            visibleFileIds.add(file.id);
+            fileModuleMap.set(file.id, mod.path);
+            nextNodes.push({
+              id: file.id,
+              type: "fileBubble",
+              position: { x: pos.x + p.x, y: pos.y + p.y },
+              width: p.diameter,
+              height: p.diameter,
+              data: {
+                ...file,
+                diameter: p.diameter,
+                selected: file.id === selectedNodeId,
+                changed: Boolean(file.is_changed),
+              } satisfies FileBubbleData,
+              style: { width: p.diameter, height: p.diameter },
+              draggable: false,
+              zIndex: 2,
+            });
+          }
+        } else {
+          for (const file of mod.files) {
+            collapsedModuleOfFile.set(file.id, mod.id);
+          }
+        }
+      }
+
+      // Selective edge rendering between visible file bubbles and collapsed module bubbles
+      const activeNode = hoveredNodeId ?? selectedNodeId;
+      const seenAggEdges = new Set<string>();
+
+      for (const e of model.fileEdges) {
+        if (relationFilter !== "all" && e.relation_type !== relationFilter) continue;
+
+        const mappedSrc = visibleFileIds.has(e.source)
+          ? e.source
+          : collapsedModuleOfFile.get(e.source);
+        const mappedTgt = visibleFileIds.has(e.target)
+          ? e.target
+          : collapsedModuleOfFile.get(e.target);
+
+        if (!mappedSrc || !mappedTgt || mappedSrc === mappedTgt) continue;
+
+        const isTouchingActive = Boolean(
+          activeNode && (mappedSrc === activeNode || mappedTgt === activeNode),
+        );
+        const srcMod = fileModuleMap.get(mappedSrc) ?? mappedSrc;
+        const tgtMod = fileModuleMap.get(mappedTgt) ?? mappedTgt;
+        const isCrossModule = srcMod !== tgtMod;
+
+        if (edgeDensity === "selected" && !isTouchingActive) continue;
+        if (edgeDensity === "smart" && !isCrossModule && !isTouchingActive && !focusedModule) {
+          continue;
+        }
+
+        const dedupKey = `${mappedSrc}->${mappedTgt}:${e.relation_type}`;
+        if (seenAggEdges.has(dedupKey)) continue;
+        seenAggEdges.add(dedupKey);
+
+        nextEdges.push(
+          makeEdge({
+            ...e,
+            id: `u:${dedupKey}`,
+            source: mappedSrc,
+            target: mappedTgt,
+          }),
+        );
+      }
+
+      return { nextNodes, nextEdges: nextEdges.slice(0, 450) };
+    };
+
+    buildLayout()
+      .then(({ nextNodes, nextEdges }) => {
         if (cancelled) return;
-        setNodes(layout.nodes);
-        setEdges(layout.edges);
-        setShownSymbols(layout.shownSymbols);
+        setNodes(nextNodes);
+        setEdges(nextEdges);
         setLayoutTick((t) => t + 1);
       })
-      .catch((e) => {
-        if (cancelled || requestKey !== requestKeyRef.current) return;
-        setRequestStatus({ key: requestKey, loading: false, error: e instanceof Error ? e.message : "Failed to lay out the map" });
+      .catch(() => {
+        // Ignore stale layout errors on rapid scope switches
       })
       .finally(() => {
         if (!cancelled) setLayingOut(false);
@@ -730,57 +791,85 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
     return () => {
       cancelled = true;
     };
-  }, [graphData, level, showDeadCode, focusMode, repoName, commitSha, requestKey]);
+  }, [
+    model,
+    activeData,
+    viewMode,
+    focusedModule,
+    focusedFile,
+    expandedModules,
+    fileCategoryFilter,
+    relationFilter,
+    edgeDensity,
+    commitSha,
+    repoName,
+    toggleModuleExpand,
+    drillIntoModule,
+  ]);
 
-  // ── Selection: highlight neighbourhood, dim others ────────
+  // Fit viewport smoothly when layout completes
+  useEffect(() => {
+    if (layoutTick === 0) return;
+    const timer = window.setTimeout(() => {
+      requestAnimationFrame(() => fitView({ padding: 0.1, maxZoom: 1.15, duration: 240 }));
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [layoutTick, fitView]);
 
-  const handleNodeSelect = useCallback((nodeId: string | null) => {
-    setSelectedNodeId(nodeId);
+  // Highlight selected or hovered neighbourhood (separating incoming vs outgoing)
+  const activeHighlightId = hoveredNodeId ?? selectedNodeId;
 
-    if (!nodeId) {
-      setNodes((ns) =>
-        ns.map((n) => ({ ...n, selected: false, data: { ...n.data, dimmed: false } })),
-      );
-      setEdges((es) => es.map((e) => ({ ...e, data: { ...e.data, dimmed: false, highlighted: false } })));
-      return;
+  const styledNodes = useMemo(() => {
+    if (!activeHighlightId) return nodes;
+    const incomingNodes = new Set<string>();
+    const outgoingNodes = new Set<string>();
+
+    for (const e of edges) {
+      if (e.target === activeHighlightId) incomingNodes.add(e.source);
+      if (e.source === activeHighlightId) outgoingNodes.add(e.target);
     }
 
-    setEdges((currentEdges) => {
-      const connectedNodeIds = new Set<string>([nodeId]);
-      const connectedEdgeIds = new Set<string>();
+    return nodes.map((n) => {
+      const isSelected = n.id === activeHighlightId;
+      const isIncoming = incomingNodes.has(n.id);
+      const isOutgoing = outgoingNodes.has(n.id);
+      const connected = isSelected || isIncoming || isOutgoing;
 
-      currentEdges.forEach((e) => {
-        if (e.source === nodeId || e.target === nodeId) {
-          connectedEdgeIds.add(e.id);
-          connectedNodeIds.add(e.source);
-          connectedNodeIds.add(e.target);
-        }
-      });
+      return {
+        ...n,
+        selected: n.id === selectedNodeId,
+        data: {
+          ...n.data,
+          dimmed: n.type !== "moduleBubble" ? !connected : !connected && n.id !== selectedNodeId,
+          relationHighlight: isSelected
+            ? "selected"
+            : isIncoming
+              ? "incoming"
+              : isOutgoing
+                ? "outgoing"
+                : null,
+        },
+      };
+    });
+  }, [nodes, edges, activeHighlightId, selectedNodeId]);
 
-      setNodes((ns) =>
-        ns.map((n) => ({
-          ...n,
-          selected: n.id === nodeId,
-          data: {
-            ...n.data,
-            dimmed: n.type !== "cluster" && !connectedNodeIds.has(n.id),
-            selected: n.id === nodeId,
-          },
-        })),
-      );
-
-      return currentEdges.map((e) => ({
+  const styledEdges = useMemo(() => {
+    if (!activeHighlightId) return edges;
+    return edges.map((e) => {
+      const isIncoming = e.target === activeHighlightId;
+      const isOutgoing = e.source === activeHighlightId;
+      const connected = isIncoming || isOutgoing;
+      return {
         ...e,
         data: {
           ...e.data,
-          dimmed: !connectedEdgeIds.has(e.id),
-          highlighted: connectedEdgeIds.has(e.id),
+          dimmed: !connected,
+          highlighted: connected,
+          accent: isIncoming ? "#60a5fa" : isOutgoing ? "#5eead4" : undefined,
         },
-      }));
+      };
     });
-  }, []);
-
-  // ── React Flow event handlers ─────────────────────────────
+  }, [edges, activeHighlightId]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => setNodes((ns) => applyNodeChanges(changes, ns)),
@@ -795,275 +884,367 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
   const onSelectionChange = useCallback(
     ({ nodes: selNodes }: OnSelectionChangeParams) => {
       if (selNodes.length === 1) {
-        handleNodeSelect(selNodes[0].id);
+        const picked = selNodes[0];
+        if (picked.id.startsWith("file-container:") || picked.id === "__project__") return;
+        setSelectedNodeId(picked.id);
       } else if (selNodes.length === 0) {
-        handleNodeSelect(null);
+        setSelectedNodeId(null);
       }
     },
-    [handleNodeSelect],
+    [],
+  );
+
+  const handleNodeDoubleClick = useCallback(
+    (_: React.MouseEvent, node: Node) => {
+      if (node.id.startsWith("mod:")) {
+        drillIntoModule(node.id.slice(4));
+      } else if (node.id.startsWith("file:")) {
+        expandFileInternals(node.id.slice(5));
+      }
+    },
+    [drillIntoModule, expandFileInternals],
   );
 
   const navigateToNode = useCallback(
     (nodeId: string) => {
-      handleNodeSelect(nodeId);
-      setNodes((ns) => {
-        const target = ns.find((n) => n.id === nodeId);
-        if (target) {
-          fitView({ nodes: [target], padding: 0.6, duration: 550 });
+      if (nodeId.startsWith("file:")) {
+        const path = nodeId.slice(5);
+        const fileNode = model?.fileByPath.get(path);
+        if (fileNode?.module) {
+          setExpandedModules((prev) => new Set([...prev, fileNode.module!]));
         }
-        return ns;
-      });
+        if (viewMode === "modules") setViewMode("universe");
+        setFocusedFile(null);
+      } else if (nodeId.startsWith("symbol:")) {
+        const sym = model?.symbolById.get(nodeId);
+        if (sym?.file_path) {
+          setFocusedFile(sym.file_path);
+          setViewMode("symbols");
+        }
+      } else if (nodeId.startsWith("mod:")) {
+        drillIntoModule(nodeId.slice(4));
+      }
+      setSelectedNodeId(nodeId);
     },
-    [handleNodeSelect, fitView],
+    [model, viewMode, drillIntoModule],
   );
 
-  // ── At-a-glance summary in plain language ─────────────────
+  const resetView = useCallback(() => {
+    setFocusedModule(null);
+    setFocusedFile(null);
+    setFileCategoryFilter("all");
+    setRelationFilter("all");
+    setEdgeDensity("smart");
+    setSelectedNodeId(null);
+    setViewMode(commitSha ? "files" : "universe");
+    requestAnimationFrame(() => fitView({ padding: 0.1, duration: 250 }));
+  }, [commitSha, fitView]);
 
-  const counts = useMemo(() => {
-    const cards = nodes.filter((n) => n.type === "custom").length;
-    const areas = nodes.filter((n) => n.type === "cluster").length;
-    return { cards, areas, edges: edges.length };
-  }, [nodes, edges]);
+  const expandAllModules = useCallback(() => {
+    if (!model) return;
+    setExpandedModules(new Set(model.modules.map((m) => m.path)));
+  }, [model]);
 
-  const summary = useMemo(() => {
-    if (!graphData) return "";
+  const collapseAllModules = useCallback(() => {
+    setExpandedModules(new Set());
+  }, []);
 
-    if (level === "module") {
-      const modules = visibleModuleNodes(graphData, showDeadCode, Boolean(commitSha));
-      const moduleIds = new Set(modules.map((n) => n.id));
-      const links = graphData.edges.filter(
-        (edge) => moduleIds.has(edge.source) && moduleIds.has(edge.target),
-      ).length;
-      if (graphData.total_symbols === 0) {
-        return `${modules.length} areas · ${graphData.total_files} files · the code could not be read, so this map shows folders`;
-      }
-      const busiest = [...modules].sort(
-        (a, b) =>
-          (b.file_count ?? b.symbol_count ?? 0) - (a.file_count ?? a.symbol_count ?? 0),
-      )[0];
-      return `${modules.length} areas · ${links} links between areas${
-        busiest ? ` · ${busiest.label} is the busiest area` : ""
-      }`;
-    }
+  // Context passed to NodeDetailsPanel for Level 4 File Structure
+  const selectedFilePath = selectedNodeId?.startsWith("file:") ? selectedNodeId.slice(5) : null;
+  const selectedModulePath = selectedNodeId?.startsWith("mod:") ? selectedNodeId.slice(4) : null;
+  const selectedFileSymbols = useMemo(
+    () => (selectedFilePath ? model?.symbolsByFilePath.get(selectedFilePath) ?? [] : []),
+    [model, selectedFilePath],
+  );
+  const selectedModuleFiles = useMemo(
+    () => (selectedModulePath ? model?.moduleById.get(`mod:${selectedModulePath}`)?.files ?? [] : []),
+    [model, selectedModulePath],
+  );
 
-    if (level === "file") {
-      const totalFiles = graphData.total_files;
-      const hiddenFiles = totalFiles - counts.cards;
-      const focusSuffix = focusMode ? " · focused on cross-area connections" : "";
-      if (hiddenFiles > 0) {
-        return `${counts.cards} of ${totalFiles} files across ${counts.areas} areas · ${hiddenFiles} hidden (most connected shown)${focusSuffix}`;
-      }
-      return `${counts.cards} files across ${counts.areas} areas · ${counts.edges} links${focusSuffix}`;
-    }
+  const impactData =
+    activeData?.fileGraph && isCommitImpactGraph(activeData.fileGraph)
+      ? activeData.fileGraph
+      : null;
+  const sourceSha = impactData?.impact_snapshot_sha ?? activeData?.fileGraph?.snapshot?.commit_sha;
+  const limitations = activeData?.fileGraph?.coverage?.limitations ?? [];
+  const availableCategories = useMemo(
+    () => model?.insights.categoryDistribution ?? [],
+    [model],
+  );
+  const availableRelations = useMemo(
+    () => model?.insights.availableRelationTypes ?? [],
+    [model],
+  );
 
-    const total = graphData.total_symbols || graphData.nodes.length;
-    const hidden = total - Math.min(shownSymbols, graphData.nodes.length);
-    const focusSuffix = focusMode ? " · focused view" : "";
-    if (hidden > 0) {
-      return `${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${hidden} hidden${focusSuffix}`;
-    }
-    return `${Math.min(shownSymbols, graphData.nodes.length)} of ${total} parts across ${counts.areas} areas · ${counts.edges} direct links${focusSuffix}`;
-  }, [graphData, level, shownSymbols, counts, showDeadCode, focusMode, commitSha]);
-
-  const deadCount = graphData?.nodes.filter((n) => n.is_possibly_dead).length ?? 0;
-  const sensitiveCount =
-    graphData?.nodes.filter((n) => n.is_security_sensitive).length ?? 0;
-  const limitations = graphData?.coverage?.limitations ?? [];
-  const impactData = graphData && isCommitImpactGraph(graphData) ? graphData : null;
-  const sourceSha = impactData?.impact_snapshot_sha ?? graphData?.snapshot?.commit_sha;
-  const truncated = Boolean(graphData?.nodes_truncated || graphData?.relationships_truncated || graphData?.symbols_truncated);
   const isEmpty = !loading && !layingOut && !error && nodes.length === 0;
-  const emptyCopy = EMPTY_COPY[level];
-  const emptyTitle = !branch
-    ? "No accessible branch is available to map."
-    : graphData && graphData.nodes.length === 0
-      ? emptyCopy.title
-      : deadCount > 0
-        ? "Only unlinked parts are hidden in this view."
-        : emptyCopy.title;
-  const emptyHint = !branch
-    ? "Sync the repository or restore branch access, then refresh."
-    : graphData?.snapshot
-      ? deadCount > 0
-        ? "Use “Show unlinked” to display parts with no detected relationships."
-        : emptyCopy.hint
-      : limitations[0] || "Sync or finish branch analysis to create an analyzed snapshot, then refresh.";
-
-  // ── Render ────────────────────────────────────────────────
 
   return (
     <div
-      className={cn("prism-graph relative flex flex-col overflow-hidden rounded-2xl border", className)}
+      className={cn(
+        "prism-graph relative flex flex-col overflow-hidden rounded-2xl border",
+        className,
+      )}
       style={{
         backgroundColor: "#06090d",
         borderColor: "#16202a",
         boxShadow: "0 24px 70px rgba(0,0,0,0.45)",
       }}
     >
-      {/* Top toolbar */}
+      {/* Top Toolbar */}
       <div
-        className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2.5"
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5"
         style={{
           borderColor: "#141c25",
           background: "linear-gradient(180deg, #0b1118 0%, #080c11 100%)",
         }}
       >
+        {/* Hierarchy Mode Switcher */}
         <div
           className="flex items-center gap-1 rounded-lg border p-0.5"
           style={{ borderColor: "#1b2632", backgroundColor: "#070b10" }}
         >
-          {LEVELS.map((l) => (
+          {(
+            [
+              { id: "universe", label: "Universe", icon: <Orbit className="h-3.5 w-3.5" />, tip: "Nested repository → module → file bubbles" },
+              { id: "modules", label: "Modules", icon: <Layers className="h-3.5 w-3.5" />, tip: "Module architecture & cross-folder links" },
+              { id: "files", label: "Files", icon: <FileCode className="h-3.5 w-3.5" />, tip: "All file bubbles grouped by folder" },
+              { id: "symbols", label: "Internals", icon: <Braces className="h-3.5 w-3.5" />, tip: "Classes, functions, and methods" },
+            ] as const
+          ).map((item) => (
             <button
-              key={l.id}
-              onClick={() => setLevel(l.id)}
-              title={commitSha && l.id !== "file" ? "Commit impact is shown at file level" : l.description}
-              disabled={loading || Boolean(commitSha && l.id !== "file")}
+              key={item.id}
+              type="button"
+              onClick={() => {
+                if (item.id !== "symbols") setFocusedFile(null);
+                setViewMode(item.id);
+              }}
+              disabled={loading || Boolean(commitSha && item.id !== "files")}
+              title={item.tip}
               className={cn(
-                "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all",
-                level === l.id
-                  ? "bg-teal-400/15 text-teal-300 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.25)]"
-                  : "text-slate-500 hover:text-slate-300",
+                "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
+                viewMode === item.id
+                  ? "bg-teal-400/15 text-teal-300 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.28)]"
+                  : "text-slate-500 hover:text-slate-300 disabled:opacity-40",
               )}
             >
-              {l.icon}
-              {l.label}
+              {item.icon}
+              {item.label}
             </button>
           ))}
         </div>
 
-        <GraphSearch repoId={repoId} onSelect={navigateToNode} branch={branch} commitSha={sourceSha} disabled={loading || !sourceSha} />
+        {/* Search */}
+        <GraphSearch
+          repoId={repoId}
+          onSelect={navigateToNode}
+          branch={branch}
+          commitSha={sourceSha}
+          disabled={loading || !sourceSha}
+        />
 
-        {(branch || commitSha) && (
-          <span className="max-w-44 truncate rounded-full border border-sky-400/20 bg-sky-400/[0.06] px-2.5 py-1 text-[10px] text-sky-200" title={commitSha ? `Commit ${commitSha}` : `Branch ${branch}`}>
-            {commitSha ? "commit impact" : branch}
-          </span>
+        {/* File Type Filter */}
+        {availableCategories.length > 0 && viewMode !== "modules" && (
+          <div className="flex items-center gap-1">
+            <Filter className="h-3 w-3 text-slate-500" />
+            <select
+              value={fileCategoryFilter}
+              onChange={(e) => setFileCategoryFilter(e.target.value as FileCategory | "all")}
+              aria-label="Filter by file type"
+              className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+            >
+              <option value="all">All file types</option>
+              {availableCategories.map((c) => (
+                <option key={c.category} value={c.category}>
+                  {c.label} ({c.count})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Relationship Type Filter */}
+        {availableRelations.length > 0 && (
+          <select
+            value={relationFilter}
+            onChange={(e) => setRelationFilter(e.target.value as RelationType | "all")}
+            aria-label="Filter by relationship type"
+            className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+          >
+            <option value="all">All relationships</option>
+            {availableRelations.map((r) => (
+              <option key={r} value={r}>
+                {EDGE_TYPE_META[r]?.label ?? r}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {/* Edge Density Toggle */}
+        {(viewMode === "universe" || viewMode === "files") && (
+          <select
+            value={edgeDensity}
+            onChange={(e) => setEdgeDensity(e.target.value as EdgeDensity)}
+            aria-label="Edge visibility"
+            className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+            title="Control how many dependency edges are rendered"
+          >
+            <option value="smart">Smart links (cross-module)</option>
+            <option value="all">All recorded links</option>
+            <option value="selected">Selected node links only</option>
+          </select>
         )}
 
         <div className="flex-1" />
 
-        {truncated && (
-          <button
-            onClick={() => setLimit((current) => Math.min(current + 300, 1500))}
-            disabled={loading || limit >= 1500}
-            className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-400 transition-colors hover:border-prism-mint/30 hover:text-prism-mint disabled:opacity-40"
-          >
-            {limit >= 1500 ? "Limit reached" : "Show more"}
-          </button>
-        )}
-
-        {deadCount > 0 && (
-          <button
-            onClick={() => setShowDeadCode((v) => !v)}
-            className={cn(
-              "flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] transition-all",
-              showDeadCode
-                ? "border-slate-600/40 bg-slate-500/10 text-slate-400"
-                : "border-slate-700/40 text-slate-600",
-            )}
-            title={showDeadCode ? "Hide parts with no detected links" : "Show parts with no detected links"}
-          >
-            <span className="h-2 w-2 rounded-full border border-dashed border-slate-500" />
-            {showDeadCode ? "Hide" : "Show"} {deadCount} unlinked
-          </button>
-        )}
-
-        {/* Focus toggle — only for file/symbol levels */}
-        {level !== "module" && !commitSha && (
-          <button
-            onClick={() => setFocusMode((v) => !v)}
-            className={cn(
-              "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium transition-all",
-              focusMode
-                ? "border-teal-500/40 bg-teal-500/10 text-teal-400"
-                : "border-slate-700/40 text-slate-500 hover:text-slate-300",
-            )}
-            title={
-              focusMode
-                ? "Showing only files with cross-area connections — click to show all"
-                : "Focus: show only files that connect different parts of the project"
-            }
-          >
-            <Sparkles className="h-2.5 w-2.5" />
-            {focusMode ? "Focused" : "Focus"}
-          </button>
-        )}
-
-        {sensitiveCount > 0 && (
-          <span className="flex items-center gap-1 rounded-full border border-red-500/20 bg-red-500/10 px-2.5 py-1 text-[10px] text-red-300">
-            <ShieldAlert className="h-3 w-3" />
-            {sensitiveCount} sensitive
-          </span>
+        {/* Expand / Collapse all modules */}
+        {viewMode === "universe" && !focusedModule && model && model.modules.length > 1 && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={expandAllModules}
+              className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10px] text-slate-400 transition-colors hover:border-teal-400/30 hover:text-teal-300"
+              title="Expand all modules"
+            >
+              <ChevronsUpDown className="h-3 w-3" />
+              Expand
+            </button>
+            <button
+              type="button"
+              onClick={collapseAllModules}
+              className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10px] text-slate-400 transition-colors hover:border-white/20 hover:text-slate-200"
+              title="Collapse all modules"
+            >
+              <ChevronsDownUp className="h-3 w-3" />
+              Collapse
+            </button>
+          </div>
         )}
 
         <button
-          onClick={() => fetchGraph(level)}
+          type="button"
+          onClick={resetView}
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+          title="Reset view & filters"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setRefreshToken((n) => n + 1)}
           disabled={loading}
-          className="text-slate-500 transition-colors hover:text-slate-300"
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
           title="Refresh graph"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
         </button>
 
         <button
-          onClick={() => fitView({ padding: level === "module" ? 0.18 : 0.08, duration: 500 })}
-          className="text-slate-500 transition-colors hover:text-slate-300"
-          title="Fit graph to view"
+          type="button"
+          onClick={() => fitView({ padding: 0.1, duration: 400 })}
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+          title="Fit graph to screen"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
       </div>
 
+      {/* Breadcrumb Navigation & Live Summary */}
+      <div
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-1.5 text-[11px]"
+        style={{ borderColor: "#111a22", backgroundColor: "#070b10" }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setFocusedModule(null);
+            setFocusedFile(null);
+            if (viewMode === "symbols") setViewMode("universe");
+          }}
+          className={cn(
+            "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
+            !focusedModule && !focusedFile
+              ? "text-teal-300"
+              : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+          )}
+        >
+          <Home className="h-3 w-3" />
+          {repoName || "Repository"}
+        </button>
+
+        {focusedModule && (
+          <>
+            <ChevronRight className="h-3 w-3 text-slate-600" />
+            <button
+              type="button"
+              onClick={() => {
+                setFocusedFile(null);
+                setViewMode("universe");
+              }}
+              className={cn(
+                "inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors",
+                !focusedFile
+                  ? "text-teal-300"
+                  : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+              )}
+            >
+              {focusedModule}
+            </button>
+          </>
+        )}
+
+        {focusedFile && (
+          <>
+            <ChevronRight className="h-3 w-3 text-slate-600" />
+            <span className="font-mono text-[11px] text-teal-300">
+              {focusedFile.split("/").pop()}
+            </span>
+          </>
+        )}
+
+        <div className="flex-1" />
+
+        <span className="flex items-center gap-1.5 text-slate-500">
+          <Sparkles className="h-3 w-3 text-teal-400/80" />
+          <span>
+            {styledNodes.filter((n) => n.type === "fileBubble").length} items ·{" "}
+            {styledEdges.length} links shown
+          </span>
+        </span>
+        <span className="hidden items-center gap-1 text-slate-600 sm:inline-flex">
+          <MousePointerClick className="h-3 w-3" />
+          Click to inspect · Double-click folder/file to drill down
+        </span>
+      </div>
+
+      {/* Commit Impact Banner */}
       {impactData && !isEmpty && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-amber-400/15 bg-amber-400/[0.035] px-4 py-2 text-[11px] text-amber-100/80">
           <span className="flex items-center gap-1.5 font-medium text-amber-200">
             <GitCommitHorizontal className="h-3 w-3" />
-            {impactData.changed_components.length} changed file{impactData.changed_components.length === 1 ? "" : "s"}
+            {impactData.changed_components.length} changed file
+            {impactData.changed_components.length === 1 ? "" : "s"}
           </span>
-          <span>{impactData.affected_symbols.length} affected part{impactData.affected_symbols.length === 1 ? "" : "s"}</span>
-          <span className="font-mono text-[10px] text-slate-500">before {shortSha(impactData.commit_snapshot_sha)} → impact {shortSha(impactData.impact_snapshot_sha)}</span>
-          <span className="ml-auto text-slate-500">Amber cards changed in this commit; faint links show possible downstream impact.</span>
+          <span>
+            {impactData.affected_symbols.length} affected part
+            {impactData.affected_symbols.length === 1 ? "" : "s"}
+          </span>
+          <span className="font-mono text-[10px] text-slate-500">
+            before {shortSha(impactData.commit_snapshot_sha)} → impact{" "}
+            {shortSha(impactData.impact_snapshot_sha)}
+          </span>
         </div>
       )}
 
-      {/* Plain-language summary */}
-      {graphData && !isEmpty && !layingOut && !error && (
-        <div
-          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-1.5 text-[11px] text-slate-500"
-          style={{ borderColor: "#111a22", backgroundColor: "#070b10" }}
-        >
-          <span className="flex items-center gap-1.5 text-teal-300/90">
-            <Sparkles className="h-3 w-3" />
-            {summary}
-          </span>
-          <span className="flex items-center gap-1 text-slate-600">
-            <MousePointerClick className="h-3 w-3" />
-            Click a card to see what it does
-          </span>
-          {limitations.length > 0 && (
-            <span className="ml-auto flex items-center gap-1 text-amber-600/90">
-              <AlertTriangle className="h-3 w-3" />
-              {limitations.length} limitation(s)
-            </span>
-          )}
-        </div>
-      )}
-
-      {graphData && !isEmpty && limitations.length > 0 && (
-        <div className="shrink-0 border-b border-amber-400/15 bg-amber-400/[0.035] px-4 py-2 text-[10px] leading-relaxed text-amber-100/75">
-          <p className="mb-1 flex items-center gap-1.5 font-medium text-amber-200"><AlertTriangle className="h-3 w-3" />Analysis limits</p>
-          <ul className="space-y-0.5">
-            {limitations.map((limitation) => <li key={limitation}>• {limitation}</li>)}
-          </ul>
-        </div>
-      )}
-
-      {/* Main canvas area */}
+      {/* Main Canvas Area */}
       <div ref={canvasRef} className="relative min-h-0 flex-1">
         {(loading || layingOut) && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-[2px]">
             <div className="flex flex-col items-center gap-3">
               <Loader2 className="h-6 w-6 animate-spin text-teal-400" />
-              <span className="text-xs text-slate-400">Drawing the architecture map…</span>
+              <span className="text-xs text-slate-400">
+                Mapping repository structure…
+              </span>
             </div>
           </div>
         )}
@@ -1073,8 +1254,11 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
             <div className="flex max-w-sm flex-col items-center gap-3 p-6 text-center">
               <AlertTriangle className="h-6 w-6 text-amber-400" />
               <p className="text-sm text-slate-300">{error}</p>
-              <p className="text-xs leading-relaxed text-slate-500">Check branch access or finish branch analysis, then try again.</p>
-              <button onClick={() => fetchGraph(level)} className="text-xs text-teal-400 hover:text-teal-300">
+              <button
+                type="button"
+                onClick={() => setRefreshToken((n) => n + 1)}
+                className="text-xs text-teal-400 hover:text-teal-300"
+              >
                 Try again
               </button>
             </div>
@@ -1083,60 +1267,61 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
 
         {isEmpty && (
           <div className="absolute inset-0 z-10 flex items-center justify-center">
-            <div className="flex flex-col items-center gap-3 p-6 text-center">
+            <div className="flex max-w-md flex-col items-center gap-3 p-6 text-center">
               <Info className="h-6 w-6 text-slate-600" />
-              <p className="text-sm text-slate-400">{emptyTitle}</p>
-              <p className="max-w-md text-xs leading-relaxed text-slate-600">{emptyHint}</p>
+              <p className="text-sm text-slate-300">
+                {!branch
+                  ? "No accessible branch is available to map."
+                  : focusedFile
+                    ? "No indexed classes or functions were found in this file."
+                    : "No matching components in the current filter."}
+              </p>
               {limitations.length > 0 && (
-                <ul className="max-w-md space-y-1 text-left text-[10px] leading-relaxed text-amber-300/80">
-                  {limitations.map((limitation) => <li key={limitation}>• {limitation}</li>)}
-                </ul>
+                <p className="text-xs text-amber-300/80">{limitations[0]}</p>
               )}
-              {deadCount > 0 && !showDeadCode && (
+              {(focusedFile || focusedModule || fileCategoryFilter !== "all" || relationFilter !== "all") && (
                 <button
-                  onClick={() => setShowDeadCode(true)}
-                  className="mt-1 rounded-md border border-teal-400/30 bg-teal-400/10 px-3 py-1.5 text-xs text-teal-300 transition-colors hover:bg-teal-400/15"
+                  type="button"
+                  onClick={resetView}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-teal-400/30 bg-teal-400/10 px-3 py-1.5 text-xs text-teal-300 transition-colors hover:bg-teal-400/20"
                 >
-                  Show {deadCount} unlinked part{deadCount === 1 ? "" : "s"}
-                </button>
-              )}
-              {level !== "module" && graphData?.nodes.length ? (
-                <button
-                  onClick={() => setLevel("module")}
-                  className="mt-1 flex items-center gap-1.5 rounded-md border border-teal-400/30 bg-teal-400/10 px-3 py-1.5 text-xs text-teal-300 transition-colors hover:bg-teal-400/15"
-                >
-                  Open Map view
+                  Reset filters &amp; return to Universe
                   <ArrowRight className="h-3 w-3" />
                 </button>
-              ) : null}
+              )}
             </div>
           </div>
         )}
 
         <ReactFlow
-          key={`${level}-${showDeadCode ? "all" : "linked"}-${branch || "default"}-${commitSha || "head"}`}
-          nodes={nodes}
-          edges={edges}
+          key={`${viewMode}-${focusedModule ?? "all"}-${focusedFile ?? "all"}-${branch ?? "default"}-${commitSha ?? "head"}`}
+          nodes={styledNodes}
+          edges={styledEdges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onSelectionChange={onSelectionChange}
-          onPaneClick={() => handleNodeSelect(null)}
+          onNodeDoubleClick={handleNodeDoubleClick}
+          onNodeMouseEnter={(_, node) => {
+            if (!node.id.startsWith("file-container:") && node.id !== "__project__") {
+              setHoveredNodeId(node.id);
+            }
+          }}
+          onNodeMouseLeave={() => setHoveredNodeId(null)}
+          onPaneClick={() => setSelectedNodeId(null)}
           nodesConnectable={false}
           fitView
-          fitViewOptions={fitOptions}
-          minZoom={0.06}
+          minZoom={0.05}
           maxZoom={2.5}
           defaultEdgeOptions={{ type: "custom", animated: false }}
           proOptions={{ hideAttribution: true }}
           style={{
             background:
-              "radial-gradient(900px 520px at 50% -10%, rgba(45,212,191,0.075), transparent 65%), radial-gradient(700px 420px at 100% 100%, rgba(96,165,250,0.05), transparent 70%), #06090d",
+              "radial-gradient(900px 520px at 50% -10%, rgba(45,212,191,0.06), transparent 65%), radial-gradient(700px 420px at 100% 100%, rgba(96,165,250,0.04), transparent 70%), #06090d",
           }}
         >
           <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#141d27" />
-
           <Controls
             showInteractive={false}
             style={{
@@ -1145,15 +1330,20 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
               boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
             }}
           />
-
           <MiniMap
             pannable
             zoomable
             nodeColor={(n) => {
-              if (n.type === "cluster") return "transparent";
+              if (n.type === "moduleBubble") {
+                const d = n.data as ModuleBubbleData;
+                return d?.isExpanded ? "transparent" : d?.color ?? "#34d399";
+              }
               if (n.type === "hub") return "#2dd4bf";
-              const data = n.data as GraphNodeData;
-              return data?.accent ?? NODE_TYPE_META[data?.type]?.color ?? "#5eead4";
+              const d = n.data as FileBubbleData;
+              if (d?.type !== "file" && d?.type !== "module") {
+                return NODE_TYPE_META[d?.type]?.color ?? "#5eead4";
+              }
+              return classifyFile(d?.file_path, d?.language).color;
             }}
             nodeStrokeWidth={0}
             maskColor="rgba(4,7,10,0.82)"
@@ -1168,14 +1358,34 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
           />
         </ReactFlow>
 
+        {/* Legend & Selection Hint */}
         <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-2">
           <div className="pointer-events-auto">
             <GraphLegend />
           </div>
+          {activeHighlightId && (
+            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#080c11]/90 px-2.5 py-1 text-[10px] text-slate-300 backdrop-blur">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-blue-400" />
+                Incoming
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-teal-300" />
+                Outgoing
+              </span>
+            </div>
+          )}
         </div>
 
+        {(model?.modules.some((m) => m.isSecuritySensitive) ?? false) && (
+          <div className="pointer-events-none absolute bottom-3 left-14 z-10 hidden items-center gap-1.5 rounded-full border border-rose-500/20 bg-rose-500/10 px-2.5 py-1 text-[10px] text-rose-300 sm:flex">
+            <ShieldAlert className="h-3 w-3" />
+            Security-sensitive components flagged
+          </div>
+        )}
+
         <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[10px] text-slate-600">
-          Scroll to zoom · drag empty space to pan
+          Scroll to zoom · Drag canvas to pan
         </div>
 
         {selectedNodeId && (
@@ -1185,7 +1395,11 @@ function ArchitectureGraphInner({ repoId, repoName = "", branch, commitSha, clas
             branch={branch}
             commitSha={sourceSha}
             requestedCommitSha={commitSha}
-            onClose={() => handleNodeSelect(null)}
+            fileSymbols={selectedFileSymbols}
+            moduleFiles={selectedModuleFiles}
+            onExpandFile={expandFileInternals}
+            onFocusModule={drillIntoModule}
+            onClose={() => setSelectedNodeId(null)}
             onNavigate={navigateToNode}
           />
         )}

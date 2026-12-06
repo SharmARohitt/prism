@@ -22,17 +22,45 @@ class Settings(BaseSettings):
     # ── Database ──
     database_url: str = "sqlite:///./prism.db"
 
-    # ── Git mirror storage ──
+    # ── Git mirror & ephemeral workspace storage ──
     git_mirror_dir: str = "./data/git-mirrors"
+    workspace_dir: str = "./data/workspaces"
+    workspace_ttl_seconds: int = Field(default=3600, ge=60)
+    workspace_max_disk_mb: int = Field(default=2048, ge=128)
+    snapshot_retention_count: int = Field(default=10, ge=1)
+    max_mirror_size_mb: int = Field(default=1024, ge=64)
 
-    # ── LLM ──
-    llm_provider: str = "ollama"
+    # ── LLM Multi-Provider ──
+    llm_enabled: bool = True
+    llm_provider_priority: str = "ollama,openai,stub"  # Comma-separated, tried in order
+    llm_explanation_budget_enabled: bool = False
+    llm_explanation_monthly_budget_usd: float = Field(default=100.0, ge=0.0)
+    llm_explanation_concurrency_limit: int = Field(default=2, ge=1)
+    llm_request_deduplication_enabled: bool = True  # Reuse explanations for identical diffs
+    
+    # Ollama (Local LLM - Preferred)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5-coder:7b"
     ollama_context_tokens: int = Field(default=4096, ge=1024, le=131072)
     ollama_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
     ollama_request_timeout_seconds: float = Field(default=300.0, ge=30.0, le=1800.0)
     ollama_structured_outputs: bool = True
+    ollama_cooldown_minutes: int = Field(default=5, ge=1)
+    
+    # OpenAI-Compatible API (Secondary Provider)
+    openai_enabled: bool = False
+    openai_base_url: str = ""  # e.g., https://api.openai.com/v1 or local endpoint
+    openai_api_key: str = ""  # Read from env only, never log
+    openai_model: str = "gpt-4-turbo"
+    openai_context_tokens: int = Field(default=8192, ge=1024, le=131072)
+    openai_max_output_tokens: int = Field(default=2048, ge=256, le=32768)
+    openai_request_timeout_seconds: float = Field(default=30.0, ge=10.0, le=300.0)
+    openai_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
+    openai_cooldown_minutes: int = Field(default=1, ge=1)
+    openai_max_requests_per_minute: int = Field(default=500, ge=1)
+    openai_max_tokens_per_minute: int = Field(default=2000000, ge=1)
+    openai_max_input_tokens_per_request: int = Field(default=6000, ge=100)
+    openai_max_output_tokens_per_request: int = Field(default=2000, ge=100)
 
     # ── Server ──
     backend_host: str = "127.0.0.1"
@@ -55,6 +83,9 @@ class Settings(BaseSettings):
 
     blackduck_url: str = ""
     blackduck_api_token: str = ""
+
+    scip_enabled: bool = True
+    codeql_enabled: bool = False
 
     # ── Worker ──
     worker_concurrency: int = 2

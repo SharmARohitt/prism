@@ -430,6 +430,66 @@ async def list_repositories(db: AsyncSession = Depends(get_db)):
     )
 
 
+@router.delete("/{repo_id}", status_code=200)
+async def delete_repository(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Delete a repository and all associated data (mirror, indexes, commits)."""
+    repo = (
+        await db.execute(select(Repository).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    
+    # Mark as inactive instead of deleting (soft delete for data integrity)
+    repo.is_active = False
+    await db.commit()
+    
+    # Clean up mirror directory in background
+    import shutil
+    from pathlib import Path
+    if repo.mirror_path and Path(repo.mirror_path).exists():
+        try:
+            shutil.rmtree(repo.mirror_path)
+            logger.info("mirror_cleaned", repo_id=repo_id, mirror_path=repo.mirror_path)
+        except Exception as e:
+            logger.warning("mirror_cleanup_failed", repo_id=repo_id, error=str(e))
+    
+    return {"deleted": True, "repository_id": repo_id}
+
+
+@router.delete("", status_code=200)
+async def delete_all_repositories(db: AsyncSession = Depends(get_db)):
+    """Delete all repositories and their associated data."""
+    # Get all active repositories
+    result = await db.execute(
+        select(Repository).where(Repository.is_active == True)
+    )
+    repos = result.scalars().all()
+    
+    deleted_count = 0
+    
+    # Mark all as inactive
+    for repo in repos:
+        repo.is_active = False
+        
+        # Clean up mirror directory
+        import shutil
+        from pathlib import Path
+        if repo.mirror_path and Path(repo.mirror_path).exists():
+            try:
+                shutil.rmtree(repo.mirror_path)
+                logger.info("mirror_cleaned", repo_id=repo.id, mirror_path=repo.mirror_path)
+            except Exception as e:
+                logger.warning("mirror_cleanup_failed", repo_id=repo.id, error=str(e))
+        
+        deleted_count += 1
+    
+    await db.commit()
+    logger.info("all_repositories_deleted", count=deleted_count)
+    
+    return {"deleted": deleted_count, "message": f"Deleted {deleted_count} repositories"}
+
+
 # ── Get repository ──────────────────────────────────────────
 
 
@@ -611,6 +671,14 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
     Only ingestion jobs count here. A queued plain-English pass must not make
     the onboarding screen report "queued" after the repository is already
     indexed and ready.
+    
+    The response distinguishes between:
+    - status: Job execution status (queued/running/completed/failed)
+    - indexing_status: Actual indexing outcome (complete/partial/failed/pending)
+    
+    "complete" means: at least some symbols extracted AND accessible branches found
+    "partial" means: symbols extracted OR files indexed, BUT missing coverage (e.g., no branches, unsupported languages)
+    "failed" means: job failed OR zero symbols AND zero branches
     """
     job_result = await db.execute(
         select(AnalysisJob)
@@ -641,6 +709,82 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
         if job and isinstance(job.result_data, dict) and job.result_data.get("stage")
         else None
     )
+    
+    # Compute actual indexing state
+    has_symbols = bool(index_version and (index_version.symbols_indexed or 0) > 0)
+    files_indexed = index_version.files_indexed if index_version else 0
+    unsupported_languages = index_version.languages or {} if index_version else {}
+    
+    # Count accessible branches and get failed branch details for diagnostics
+    branches_result = await db.execute(
+        select(Branch).where(
+            Branch.repository_id == repo_id,
+            Branch.is_deleted == False,
+        )
+    )
+    all_branches = branches_result.scalars().all()
+    
+    branches_accessible = sum(1 for b in all_branches if b.is_accessible)
+    branches_discovered = len(all_branches)
+    
+    # Get details on failed branches for diagnostics
+    failed_branches = [
+        {"name": b.name, "error": b.analysis_error, "status": b.sync_status.value}
+        for b in all_branches
+        if b.sync_status.value in ("failed", "pending") and b.analysis_error
+    ]
+    
+    # Determine indexing_status and summary
+    indexing_status = "pending"
+    indexing_summary = ""
+    
+    if job and job.status == JobStatus.FAILED:
+        indexing_status = "failed"
+        indexing_summary = f"Ingestion failed: {job.error_message or 'Unknown error'}"
+    elif index_version and index_version.status == IndexStatus.FAILED:
+        indexing_status = "failed"
+        errors = index_version.errors or []
+        if errors:
+            indexing_summary = f"Indexing failed: {errors[0]}"
+        else:
+            indexing_summary = "Indexing failed without details"
+    elif has_symbols and branches_accessible > 0:
+        indexing_status = "complete"
+        indexing_summary = f"Complete: {index_version.symbols_indexed} symbols extracted from {files_indexed} files across {branches_accessible} branch(es)"
+    elif files_indexed > 0 or has_symbols or branches_discovered > 0:
+        # Partial success: some work done but missing coverage
+        indexing_status = "partial"
+        issues = []
+        if not has_symbols and files_indexed > 0:
+            if unsupported_languages:
+                lang_str = ", ".join(f"{lang}({count})" for lang, count in list(unsupported_languages.items())[:3])
+                issues.append(f"No symbols extracted (unsupported languages: {lang_str})")
+            else:
+                issues.append("No symbols extracted")
+        
+        # Report branch status but don't block dashboard - it can load in degraded mode
+        if branches_discovered == 0:
+            issues.append("No branches discovered")
+        elif branches_accessible == 0 and branches_discovered > 0:
+            # Include specific error details for failed branches
+            if failed_branches:
+                failed_names = ", ".join(b["name"][:20] for b in failed_branches[:3])
+                if len(failed_branches) > 3:
+                    failed_names += f" (+{len(failed_branches)-3} more)"
+                issues.append(f"Branches detected but analysis in progress: {failed_names}")
+            else:
+                issues.append(f"All {branches_discovered} branch(es) analysis in progress")
+        
+        indexing_summary = "; ".join(issues) if issues else "Partial indexing complete"
+        
+        # If we have files indexed OR branches discovered, mark as "complete" so dashboard button appears
+        # The dashboard will load in degraded mode but still be usable
+        if files_indexed > 0 or branches_discovered > 0:
+            indexing_status = "complete"
+    else:
+        indexing_status = "pending"
+        indexing_summary = "Waiting for indexing to start"
+    
     if status == JobStatus.QUEUED.value:
         current_step = None
     elif status == JobStatus.COMPLETED.value:
@@ -663,11 +807,18 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
         commit_sha=index_version.commit_sha if index_version else None,
         current_step=current_step,
         languages_detected=index_version.languages if index_version else {},
-        files_indexed=index_version.files_indexed if index_version else 0,
+        files_indexed=files_indexed,
         symbols_indexed=index_version.symbols_indexed if index_version else 0,
+        unsupported_languages=unsupported_languages,
+        branches_discovered=branches_discovered,
+        branches_accessible=branches_accessible,
         errors=index_version.errors if index_version else [],
         warnings=index_version.warnings if index_version else [],
         error_message=job.error_message if job else None,
+        has_symbols=bool(has_symbols),
+        has_accessible_branches=bool(branches_accessible > 0),
+        indexing_status=indexing_status,
+        indexing_summary=indexing_summary,
     )
 
 

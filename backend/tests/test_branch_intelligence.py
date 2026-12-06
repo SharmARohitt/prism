@@ -604,3 +604,125 @@ async def test_manual_review_request_persists_branch_context(db_setup, client, m
         pr = (await session.execute(select(PullRequest))).scalar_one()
         assert pr.base_branch == "master"
         assert pr.head_branch == "feature"
+
+
+
+async def test_branch_discovery_transient_error_retry(db_setup):
+    """Test that branches with transient errors stay PENDING for retry, not FAILED."""
+    async with get_session() as session:
+        repo = Repository(
+            id="transient-error-repo",
+            url="https://github.com/test/repo",
+            full_name="test/repo",
+            provider=RepoProvider.GITHUB,
+            selected_branch="main",
+        )
+        session.add(repo)
+        await session.flush()
+
+        # Simulate branches from first discovery
+        main_branch = Branch(
+            repository_id="transient-error-repo",
+            name="main",
+            head_commit_sha="a" * 40,
+            is_default=True,
+        )
+        feature_branch = Branch(
+            repository_id="transient-error-repo",
+            name="feature",
+            head_commit_sha="b" * 40,
+        )
+        session.add_all([main_branch, feature_branch])
+        await session.commit()
+
+    # Simulate discovery with transient error on feature branch
+    discovery = BranchDiscovery(
+        branches=[BranchRef(name="main", head_sha="a" * 40)],
+        default_branch="main",
+        errors=["feature: temporary network error - will retry"],
+    )
+
+    _, changed = await persist_branch_discovery(
+        type("Mirror", (), {"discover_branches": lambda self, **kw: discovery})(),
+        "transient-error-repo",
+    )
+
+    async with get_session() as session:
+        feature = (
+            await session.execute(
+                select(Branch).where(
+                    Branch.repository_id == "transient-error-repo",
+                    Branch.name == "feature",
+                )
+            )
+        ).scalar_one()
+
+        # Branch should be PENDING (not FAILED) so it retries on next sync
+        assert feature.sync_status == BranchSyncStatus.PENDING
+        assert "[TRANSIENT]" in (feature.analysis_error or "")
+        assert feature.is_accessible == False
+
+        repo = (
+            await session.execute(
+                select(Repository).where(Repository.id == "transient-error-repo")
+            )
+        ).scalar_one()
+        # Repo should be "degraded", not "failed"
+        assert repo.sync_state == "degraded"
+        assert "will retry" in repo.sync_error
+
+
+async def test_branch_discovery_permanent_error_failed(db_setup):
+    """Test that branches with permanent errors are marked FAILED and don't retry."""
+    async with get_session() as session:
+        repo = Repository(
+            id="permanent-error-repo",
+            url="https://github.com/test/repo",
+            full_name="test/repo",
+            provider=RepoProvider.GITHUB,
+            selected_branch="main",
+        )
+        session.add(repo)
+        await session.flush()
+
+        main_branch = Branch(
+            repository_id="permanent-error-repo",
+            name="main",
+            head_commit_sha="a" * 40,
+            is_default=True,
+        )
+        restricted_branch = Branch(
+            repository_id="permanent-error-repo",
+            name="restricted",
+            head_commit_sha="b" * 40,
+        )
+        session.add_all([main_branch, restricted_branch])
+        await session.commit()
+
+    # Simulate discovery with permanent error (permission denied)
+    discovery = BranchDiscovery(
+        branches=[BranchRef(name="main", head_sha="a" * 40)],
+        default_branch="main",
+        errors=["restricted: Permission denied accessing branch"],
+    )
+
+    _, changed = await persist_branch_discovery(
+        type("Mirror", (), {"discover_branches": lambda self, **kw: discovery})(),
+        "permanent-error-repo",
+    )
+
+    async with get_session() as session:
+        restricted = (
+            await session.execute(
+                select(Branch).where(
+                    Branch.repository_id == "permanent-error-repo",
+                    Branch.name == "restricted",
+                )
+            )
+        ).scalar_one()
+
+        # Branch should be FAILED (permanent error)
+        assert restricted.sync_status == BranchSyncStatus.FAILED
+        assert "[TRANSIENT]" not in (restricted.analysis_error or "")
+        assert "Permission denied" in restricted.analysis_error
+        assert restricted.is_accessible == False
