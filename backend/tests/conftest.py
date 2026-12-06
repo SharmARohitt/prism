@@ -46,19 +46,18 @@ def event_loop():
 
 @pytest_asyncio.fixture(scope="function")
 async def db_setup():
-    """Initialize a fresh in-memory database for each test."""
-    # Reset engine
-    import prism.database as db_mod
-    db_mod._engine = None
-    db_mod._session_factory = None
+    """Initialize a fresh SQLite database for each test."""
+    await close_db()
+    if TEST_DB_PATH.exists():
+        TEST_DB_PATH.unlink()
 
     await init_db()
     yield
     await close_db()
 
-    # Clean up test DB file
-    if TEST_DB_PATH.exists():
-        TEST_DB_PATH.unlink()
+    for path in (TEST_DB_PATH, Path(f"{TEST_DB_PATH}-shm"), Path(f"{TEST_DB_PATH}-wal")):
+        if path.exists():
+            path.unlink()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -79,6 +78,42 @@ async def db_session(db_setup):
     from prism.database import get_session
     async with get_session() as session:
         yield session
+
+
+@pytest_asyncio.fixture
+async def repo(db_session):
+    """Create a repository record for database tests."""
+    from prism.models import RepoProvider, Repository
+
+    repository = Repository(
+        url="https://github.com/example/repo",
+        provider=RepoProvider.GITHUB,
+        full_name="example/repo",
+        default_branch="main",
+    )
+    db_session.add(repository)
+    await db_session.commit()
+    await db_session.refresh(repository)
+    return repository
+
+
+@pytest_asyncio.fixture
+async def commit(db_session, repo):
+    """Create a commit record associated with the test repository."""
+    from datetime import datetime, timezone
+
+    from prism.models import Commit
+
+    test_commit = Commit(
+        repository_id=repo.id,
+        sha="c" * 40,
+        message="test commit",
+        committed_at=datetime.now(timezone.utc),
+    )
+    db_session.add(test_commit)
+    await db_session.commit()
+    await db_session.refresh(test_commit)
+    return test_commit
 
 
 @pytest.fixture

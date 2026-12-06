@@ -624,15 +624,16 @@ async def persist_branch_discovery(
             else:
                 repo.selected_branch = sorted(any_synced_names)[0]
 
-        if not accessible_names:
-            # Determine if failure is transient or permanent
-            has_transient_errors = any("[TRANSIENT]" in (branch.analysis_error or "") 
-                                       for branch in branches.values() 
-                                       if branch.sync_status == BranchSyncStatus.PENDING)
-            if has_transient_errors:
-                repo.sync_state = "degraded"  # Will retry, don't claim failure
-                repo.sync_error = "Some branches temporarily unavailable - will retry next sync"
-            elif any_synced_names:
+        has_transient_errors = any(
+            "[TRANSIENT]" in (branch.analysis_error or "")
+            for branch in branches.values()
+            if branch.sync_status == BranchSyncStatus.PENDING
+        )
+        if has_transient_errors:
+            repo.sync_state = "degraded"
+            repo.sync_error = "Some branches temporarily unavailable - will retry next sync"
+        elif not accessible_names:
+            if any_synced_names:
                 # We have branches but they're in pending/error state - still show dashboard
                 repo.sync_state = "degraded"
                 repo.sync_error = "Branches detected but analysis pending - dashboard may be incomplete"
@@ -793,7 +794,7 @@ async def record_branch_history(
                 if not commit.stats_deletions and info.get("stats_deletions"):
                     commit.stats_deletions = info["stats_deletions"]
 
-            await session.flush()
+        await session.flush()
 
         relevant_ids = {existing[sha].id for sha in history_shas if sha in existing}
         linked_query = select(branch_commits.c.commit_id).where(

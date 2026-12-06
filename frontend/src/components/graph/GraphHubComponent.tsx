@@ -20,7 +20,7 @@ export const GraphHubComponent = memo(function GraphHubComponent({
   data,
 }: NodeProps<GraphHubData>) {
   return (
-    <div className="relative flex h-full w-full flex-col justify-center overflow-hidden rounded-2xl border border-teal-400/30 px-5 py-4">
+    <div className="relative flex h-full w-full flex-col justify-center overflow-hidden rounded-2xl border border-teal-300 bg-white px-5 py-4 shadow-[0_12px_28px_rgba(15,23,42,0.12)]">
       <Handle
         type="target"
         position={Position.Top}
@@ -40,7 +40,7 @@ export const GraphHubComponent = memo(function GraphHubComponent({
           <p className="text-[9px] uppercase tracking-[0.18em] text-teal-300/70">
             Project
           </p>
-          <p className="truncate text-sm font-semibold text-slate-100" title={data.name}>
+          <p className="truncate text-sm font-semibold text-slate-900" title={data.name}>
             {data.name}
           </p>
         </div>

@@ -78,13 +78,13 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
 
   const baseColor = data?.accent ?? meta.color;
   const strokeColor = isDimmed
-    ? "#1e2530"
+    ? "#94A3B8"
     : isHighlighted
     ? baseColor
     : `${baseColor}77`;
 
-  const strokeWidth = isHighlighted ? 1.8 : 0.9;
-  const opacity = isDimmed ? 0.12 : isHighlighted ? 1 : 0.45;
+  const opacity = isDimmed ? 0.30 : isHighlighted ? 1 : 0.62;
+  const strokeWidth = isHighlighted ? 2 : 1.5;
   const flowing = isHighlighted && (meta.dashed || evClass === "inferred");
 
   // Build plain-English edge explanation
@@ -148,9 +148,9 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
             <div
               className="rounded-md border px-3 py-2 shadow-xl text-xs max-w-[260px]"
               style={{
-                backgroundColor: "#0c0f14",
-                borderColor: `${meta.color}55`,
-                color: "#e2e8f0",
+                backgroundColor: "#FFFFFF",
+                borderColor: `${meta.color}88`,
+                color: "#0F172A",
               }}
             >
               {/* Relationship type */}
@@ -170,7 +170,7 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
               </div>
 
               {/* Plain-English explanation */}
-              <p className="text-[11px] text-slate-300 leading-snug">{explanation}</p>
+              <p className="text-[11px] text-slate-700 leading-snug">{explanation}</p>
 
               {(data?.impact_kind || data?.dependency_hop) && (
                 <p className="mt-1 text-[10px] text-amber-300">
@@ -180,7 +180,7 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
 
               {/* Source evidence */}
               {data?.source_file && (
-                <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-[10px] text-slate-500 font-mono truncate">
+                <div className="mt-1.5 pt-1.5 border-t border-slate-200 text-[10px] text-slate-500 font-mono truncate">
                   {data.source_file}
                   {data?.line_number ? `:${data.line_number}` : ""}
                 </div>
@@ -202,8 +202,8 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
             <span
               className="text-[9px] font-medium px-1.5 py-0.5 rounded border"
               style={{
-                backgroundColor: "#0c0f14",
-                borderColor: `${meta.color}55`,
+                backgroundColor: "#FFFFFF",
+                borderColor: `${meta.color}88`,
                 color: meta.color,
               }}
             >

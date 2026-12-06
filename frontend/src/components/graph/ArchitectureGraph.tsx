@@ -985,23 +985,23 @@ function ArchitectureGraphInner({
         className,
       )}
       style={{
-        backgroundColor: "#06090d",
-        borderColor: "#16202a",
-        boxShadow: "0 24px 70px rgba(0,0,0,0.45)",
+        backgroundColor: "#F8FAFC",
+        borderColor: "#CBD5E1",
+        boxShadow: "0 24px 70px rgba(15,23,42,0.14)",
       }}
     >
       {/* Top Toolbar */}
       <div
         className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5"
         style={{
-          borderColor: "#141c25",
-          background: "linear-gradient(180deg, #0b1118 0%, #080c11 100%)",
+          borderColor: "#E2E8F0",
+          background: "linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%)",
         }}
       >
         {/* Hierarchy Mode Switcher */}
         <div
           className="flex items-center gap-1 rounded-lg border p-0.5"
-          style={{ borderColor: "#1b2632", backgroundColor: "#070b10" }}
+          style={{ borderColor: "#E2E8F0", backgroundColor: "#F1F5F9" }}
         >
           {(
             [
@@ -1023,8 +1023,8 @@ function ArchitectureGraphInner({
               className={cn(
                 "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
                 viewMode === item.id
-                  ? "bg-teal-400/15 text-teal-300 shadow-[inset_0_0_0_1px_rgba(45,212,191,0.28)]"
-                  : "text-slate-500 hover:text-slate-300 disabled:opacity-40",
+                  ? "bg-teal-50 text-teal-700 shadow-[inset_0_0_0_1px_rgba(13,148,136,0.20)]"
+                  : "text-slate-500 hover:text-slate-800 disabled:opacity-40",
               )}
             >
               {item.icon}
@@ -1050,7 +1050,7 @@ function ArchitectureGraphInner({
               value={fileCategoryFilter}
               onChange={(e) => setFileCategoryFilter(e.target.value as FileCategory | "all")}
               aria-label="Filter by file type"
-              className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+              className="h-7 rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-700 outline-none focus:border-teal-400/40"
             >
               <option value="all">All file types</option>
               {availableCategories.map((c) => (
@@ -1068,7 +1068,7 @@ function ArchitectureGraphInner({
             value={relationFilter}
             onChange={(e) => setRelationFilter(e.target.value as RelationType | "all")}
             aria-label="Filter by relationship type"
-            className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-700 outline-none focus:border-teal-400/40"
           >
             <option value="all">All relationships</option>
             {availableRelations.map((r) => (
@@ -1085,7 +1085,7 @@ function ArchitectureGraphInner({
             value={edgeDensity}
             onChange={(e) => setEdgeDensity(e.target.value as EdgeDensity)}
             aria-label="Edge visibility"
-            className="h-7 rounded-md border border-white/10 bg-[#0c0f14] px-2 text-[11px] text-slate-300 outline-none focus:border-teal-400/40"
+            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-700 outline-none focus:border-teal-400/40"
             title="Control how many dependency edges are rendered"
           >
             <option value="smart">Smart links (cross-module)</option>
@@ -1102,7 +1102,7 @@ function ArchitectureGraphInner({
             <button
               type="button"
               onClick={expandAllModules}
-              className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10px] text-slate-400 transition-colors hover:border-teal-400/30 hover:text-teal-300"
+              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-600 transition-colors hover:border-teal-400/40 hover:text-teal-700"
               title="Expand all modules"
             >
               <ChevronsUpDown className="h-3 w-3" />
@@ -1111,7 +1111,7 @@ function ArchitectureGraphInner({
             <button
               type="button"
               onClick={collapseAllModules}
-              className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10px] text-slate-400 transition-colors hover:border-white/20 hover:text-slate-200"
+              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-900"
               title="Collapse all modules"
             >
               <ChevronsDownUp className="h-3 w-3" />
@@ -1123,7 +1123,7 @@ function ArchitectureGraphInner({
         <button
           type="button"
           onClick={resetView}
-          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
           title="Reset view & filters"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -1133,7 +1133,7 @@ function ArchitectureGraphInner({
           type="button"
           onClick={() => setRefreshToken((n) => n + 1)}
           disabled={loading}
-          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
           title="Refresh graph"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
@@ -1142,7 +1142,7 @@ function ArchitectureGraphInner({
         <button
           type="button"
           onClick={() => fitView({ padding: 0.1, duration: 400 })}
-          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200"
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
           title="Fit graph to screen"
         >
           <Maximize2 className="h-3.5 w-3.5" />
@@ -1152,7 +1152,7 @@ function ArchitectureGraphInner({
       {/* Breadcrumb Navigation & Live Summary */}
       <div
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-1.5 text-[11px]"
-        style={{ borderColor: "#111a22", backgroundColor: "#070b10" }}
+        style={{ borderColor: "#E2E8F0", backgroundColor: "#FFFFFF" }}
       >
         <button
           type="button"
@@ -1164,8 +1164,8 @@ function ArchitectureGraphInner({
           className={cn(
             "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
             !focusedModule && !focusedFile
-              ? "text-teal-300"
-              : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+              ? "text-teal-700"
+              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
           )}
         >
           <Home className="h-3 w-3" />
@@ -1184,8 +1184,8 @@ function ArchitectureGraphInner({
               className={cn(
                 "inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors",
                 !focusedFile
-                  ? "text-teal-300"
-                  : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200",
+                  ? "text-teal-700"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
               )}
             >
               {focusedModule}
@@ -1196,7 +1196,7 @@ function ArchitectureGraphInner({
         {focusedFile && (
           <>
             <ChevronRight className="h-3 w-3 text-slate-600" />
-            <span className="font-mono text-[11px] text-teal-300">
+            <span className="font-mono text-[11px] text-teal-700">
               {focusedFile.split("/").pop()}
             </span>
           </>
@@ -1211,7 +1211,7 @@ function ArchitectureGraphInner({
             {styledEdges.length} links shown
           </span>
         </span>
-        <span className="hidden items-center gap-1 text-slate-600 sm:inline-flex">
+        <span className="hidden items-center gap-1 text-slate-500 sm:inline-flex">
           <MousePointerClick className="h-3 w-3" />
           Click to inspect · Double-click folder/file to drill down
         </span>
@@ -1237,7 +1237,7 @@ function ArchitectureGraphInner({
       )}
 
       {/* Main Canvas Area */}
-      <div ref={canvasRef} className="relative min-h-0 flex-1">
+      <div ref={canvasRef} className="relative min-h-0 flex-1 cursor-grab active:cursor-grabbing">
         {(loading || layingOut) && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-[2px]">
             <div className="flex flex-col items-center gap-3">
@@ -1317,17 +1317,16 @@ function ArchitectureGraphInner({
           defaultEdgeOptions={{ type: "custom", animated: false }}
           proOptions={{ hideAttribution: true }}
           style={{
-            background:
-              "radial-gradient(900px 520px at 50% -10%, rgba(45,212,191,0.06), transparent 65%), radial-gradient(700px 420px at 100% 100%, rgba(96,165,250,0.04), transparent 70%), #06090d",
+            background: "#F8FAFC",
           }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#141d27" />
+          <Background variant={BackgroundVariant.Dots} gap={26} size={1} color="#CBD5E1" />
           <Controls
             showInteractive={false}
             style={{
-              backgroundColor: "#0a1017",
-              borderColor: "#1a2430",
-              boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
+              backgroundColor: "#FFFFFF",
+              borderColor: "#CBD5E1",
+              boxShadow: "0 8px 24px rgba(15,23,42,0.12)",
             }}
           />
           <MiniMap
@@ -1346,12 +1345,12 @@ function ArchitectureGraphInner({
               return classifyFile(d?.file_path, d?.language).color;
             }}
             nodeStrokeWidth={0}
-            maskColor="rgba(4,7,10,0.82)"
+            maskColor="rgba(241,245,249,0.82)"
             style={{
               width: 148,
               height: 96,
-              backgroundColor: "#080c11",
-              border: "1px solid #16202a",
+              backgroundColor: "#FFFFFF",
+              border: "1px solid #CBD5E1",
               borderRadius: 8,
               opacity: 0.9,
             }}
@@ -1364,7 +1363,7 @@ function ArchitectureGraphInner({
             <GraphLegend />
           </div>
           {activeHighlightId && (
-            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#080c11]/90 px-2.5 py-1 text-[10px] text-slate-300 backdrop-blur">
+            <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 text-[10px] text-slate-700 shadow-sm backdrop-blur">
               <span className="inline-flex items-center gap-1">
                 <span className="h-2 w-2 rounded-full bg-blue-400" />
                 Incoming

@@ -45,7 +45,7 @@ class TestProviderMetricsModel:
     """Test ProviderMetrics database model and migrations."""
 
     @pytest.mark.asyncio
-    async def test_provider_metrics_table_created(self):
+    async def test_provider_metrics_table_created(self, db_setup):
         """Verify ProviderMetrics table is created with proper schema."""
         async with get_session() as session:
             # Insert a metric
@@ -77,7 +77,7 @@ class TestProviderMetricsModel:
             assert retrieved.estimated_cost_usd == 0.17
 
     @pytest.mark.asyncio
-    async def test_provider_cooldown_table_created(self):
+    async def test_provider_cooldown_table_created(self, db_setup):
         """Verify ProviderCooldown table is created with proper schema."""
         async with get_session() as session:
             future_time = (datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()
@@ -240,33 +240,32 @@ class TestRateLimiter:
     """Test RateLimiter functionality."""
 
     @pytest.mark.asyncio
-    async def test_rate_limiter_allows_requests_within_limit(self):
+    async def test_rate_limiter_allows_requests_within_limit(self, db_setup):
         """Test that rate limiter allows requests within limit."""
         limiter = RateLimiter()
-        is_allowed, wait_time = await limiter.check_rate_limit("ollama")
+        is_allowed, reason = await limiter.check_rate_limit("ollama")
 
         assert is_allowed is True
-        assert wait_time == 0
+        assert reason is None
 
     @pytest.mark.asyncio
-    async def test_rate_limiter_respects_cooldown(self):
+    async def test_rate_limiter_respects_cooldown(self, db_setup):
         """Test that rate limiter respects cooldown periods."""
         limiter = RateLimiter()
 
-        # Set a cooldown
-        future_time = (
-            datetime.now(timezone.utc) + timedelta(seconds=10)
-        ).timestamp()
-        await limiter.set_cooldown("gpt-4-turbo", "rate_limited", future_time)
+        await limiter.set_cooldown(
+            None, "gpt-4-turbo", "rate_limited", cooldown_minutes=1
+        )
 
         # Check if cooldown is active
-        is_allowed, wait_time = await limiter.check_rate_limit("gpt-4-turbo")
+        is_allowed, reason = await limiter.check_rate_limit("gpt-4-turbo")
 
         assert is_allowed is False
-        assert wait_time > 0
+        assert reason is not None
+        assert "cooldown" in reason
 
     @pytest.mark.asyncio
-    async def test_rate_limiter_records_request(self):
+    async def test_rate_limiter_records_request(self, db_setup):
         """Test that rate limiter records requests."""
         limiter = RateLimiter()
 
@@ -363,6 +362,7 @@ class TestDeduplication:
             )
         )
         updated_cache = result.scalar_one()
+        await db_session.refresh(updated_cache)
         assert updated_cache.hit_count >= 3
 
     @pytest.mark.asyncio

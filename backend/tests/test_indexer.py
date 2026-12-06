@@ -183,23 +183,37 @@ class TestCodeIndexer:
             for symbol in result.symbols
         )
 
-    async def test_parse_failure_is_recorded_and_discards_partial_symbols(self):
+    async def test_cpp_dialect_parse_recovery_is_nonfatal(self):
+        from unittest.mock import AsyncMock
+
+        result = await CodeIndexer().index_file(
+            "kernel.cpp",
+            "void ordinary() {}\n"
+            "__global__ void kernel() { launch<<<1, 1>>>(); }\n",
+            AsyncMock(),
+        )
+
+        assert result.is_supported
+        assert result.errors == []
+        assert result.warnings
+        assert result.symbols
+
+    async def test_parser_recovery_keeps_file_and_extracts_best_effort_symbols(self):
         from unittest.mock import AsyncMock
 
         indexer = CodeIndexer()
         result = await indexer.index_file(
             "broken.py",
-            "def broken(:\n    return 1\n",
+            "def valid_function():\n    return 1\n\ndef broken(:\n    return 2\n",
             AsyncMock(),
         )
 
-        assert not result.is_supported
-        assert result.errors
-        assert any("syntax errors" in error for error in result.errors)
-        assert result.symbols == []
-        assert result.relationships == []
+        assert result.is_supported
+        assert result.errors == []
+        assert result.warnings
+        assert any(symbol.name == "valid_function" for symbol in result.symbols)
 
-    async def test_repository_index_propagates_parse_failures_as_errors(self):
+    async def test_repository_index_aggregates_parser_recovery_warnings(self):
         from unittest.mock import AsyncMock
 
         mirror = AsyncMock()
@@ -209,15 +223,17 @@ class TestCodeIndexer:
         result = await indexer.index_repository(
             mirror,
             "a" * 40,
-            file_paths=["broken.py"],
+            file_paths=["broken.py", "other.py"],
         )
 
-        assert len(result.files) == 1
-        assert result.files[0].errors
-        assert result.errors
-        assert result.errors[0].startswith("broken.py:")
+        assert len(result.files) == 2
+        assert all(file.errors == [] for file in result.files)
+        assert all(file.warnings for file in result.files)
+        assert result.errors == []
+        assert len(result.warnings) == 1
+        assert "2 file(s)" in result.warnings[0]
         assert result.unsupported == []
-        assert result.total_symbols == 0
+        assert result.total_symbols > 0
         assert result.total_relationships == 0
 
     async def test_index_csharp_file_extracts_symbols(self, sample_csharp_code):

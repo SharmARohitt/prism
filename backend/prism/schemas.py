@@ -86,15 +86,28 @@ class IndexVersionResponse(BaseModel):
 
 class IngestionStageStatus(BaseModel):
     name: str
+    key: str | None = None
     status: Literal[
+        "queued",
         "pending",
         "running",
+        "retrying",
+        "completed",
         "complete",
+        "partially_completed",
         "partially_complete",
         "failed",
+        "cancelled",
         "unsupported",
     ]
     detail: str | None = None
+    operation: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    duration_ms: int | None = None
+    processed: int | None = None
+    total: int | None = None
+    error: str | None = None
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -102,11 +115,18 @@ class IngestionStatusResponse(BaseModel):
     repository_id: str
     job_id: str
     job_type: str
-    status: str  # "queued", "running", "completed", "failed"
+    status: str  # "queued", "running", "completed", "failed", "cancelled"
     overall_status: str = "pending"
     progress: float
     commit_sha: str | None
     current_step: str | None
+    worker_status: str | None = None
+    worker_ready: bool = True
+    worker_id: str | None = None
+    queue_wait_ms: int | None = None
+    retry_count: int = 0
+    max_retries: int = 3
+    next_retry_at: str | None = None
     languages_detected: dict[str, int]
     files_indexed: int
     symbols_indexed: int
@@ -116,12 +136,15 @@ class IngestionStatusResponse(BaseModel):
     branches_accessible: int = 0  # Count of branches with is_accessible=True
     stages: list[IngestionStageStatus] = Field(default_factory=list)
     llm_status: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    repository_overview: dict[str, Any] | None = None
     errors: list[str]
     warnings: list[str]
     error_message: str | None
     # Truthfulness fields: distinguish between "complete" and "actually useful"
     has_symbols: bool = False  # True if symbols_indexed > 0
     has_accessible_branches: bool = False  # True if branches_accessible > 0
+    selected_branch_ready: bool = False
     indexing_status: Literal["complete", "partial", "failed", "pending"] = "pending"  # True indexing state
     indexing_summary: str = ""  # Human-readable explanation of indexing state
 
@@ -425,6 +448,10 @@ class HealthResponse(BaseModel):
     llm_provider: str
     llm_model: str
     llm_available: bool = False
+    worker_ready: bool = True
+    worker_status: str = "running"
+    queue_depth: int = 0
+    active_jobs: int = 0
 
 
 # ── Changed Symbols (for incremental processing) ────────────

@@ -96,15 +96,15 @@ export function NodeDetailsPanel({
     <div
       className="absolute right-0 top-0 h-full w-80 sm:w-96 z-20 flex flex-col border-l overflow-hidden"
       style={{
-        backgroundColor: "#090d12",
-        borderColor: "#1a1f28",
-        boxShadow: "-4px 0 24px rgba(0,0,0,0.6)",
+        backgroundColor: "#FFFFFF",
+        borderColor: "#CBD5E1",
+        boxShadow: "-4px 0 24px rgba(15,23,42,0.12)",
       }}
     >
       {/* Header */}
       <div
         className="flex items-center justify-between px-4 py-3 border-b shrink-0"
-        style={{ borderColor: "#1a1f28" }}
+        style={{ borderColor: "#E2E8F0" }}
       >
         <div className="flex items-center gap-2 min-w-0">
           {typeMeta && (
@@ -118,7 +118,7 @@ export function NodeDetailsPanel({
               {typeMeta.icon}
             </span>
           )}
-          <span className="text-sm font-semibold truncate text-slate-200">
+          <span className="text-sm font-semibold truncate text-slate-900">
             {loading ? "Loading…" : details?.label ?? "Component"}
           </span>
         </div>
@@ -149,7 +149,7 @@ export function NodeDetailsPanel({
           {/* Tab row */}
           <div
             className="flex border-b shrink-0"
-            style={{ borderColor: "#1a1f28" }}
+            style={{ borderColor: "#E2E8F0" }}
           >
             {(
               showStructureTab
@@ -162,8 +162,8 @@ export function NodeDetailsPanel({
                 className={cn(
                   "flex-1 py-2 text-xs font-medium capitalize transition-colors",
                   tab === t
-                    ? "text-teal-400 border-b-2 border-teal-400"
-                    : "text-slate-500 hover:text-slate-300",
+                    ? "text-teal-700 border-b-2 border-teal-500"
+                    : "text-slate-500 hover:text-slate-800",
                 )}
               >
                 {t === "simple"
@@ -242,7 +242,7 @@ function SimpleTab({
     <div className="p-4 space-y-4 text-sm">
       {/* What is this */}
       <Section icon={<Info className="h-3.5 w-3.5" />} title="What is this?">
-        <p className="text-slate-300 leading-relaxed">{details.plain_english}</p>
+        <p className="text-slate-700 leading-relaxed">{details.plain_english}</p>
         <div className="flex flex-wrap items-center gap-2 mt-2">
           <Badge
             style={{
@@ -275,7 +275,7 @@ function SimpleTab({
               <button
                 type="button"
                 onClick={onOpenStructure}
-                className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-white/20"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-700 transition-colors hover:border-slate-300"
               >
                 View classes &amp; functions
               </button>
@@ -304,7 +304,7 @@ function SimpleTab({
           {details.what_uses_it.length > 0 ? (
             <ul className="space-y-1">
               {details.what_uses_it.map((item, i) => (
-                <li key={i} className="text-slate-400 text-xs flex items-start gap-1">
+                <li key={i} className="text-slate-600 text-xs flex items-start gap-1">
                   <ChevronRight className="h-3 w-3 mt-0.5 shrink-0 text-slate-600" />
                   {item}
                 </li>
@@ -330,7 +330,7 @@ function SimpleTab({
           {details.what_it_uses.length > 0 ? (
             <ul className="space-y-1">
               {details.what_it_uses.map((item, i) => (
-                <li key={i} className="text-slate-400 text-xs flex items-start gap-1">
+                <li key={i} className="text-slate-600 text-xs flex items-start gap-1">
                   <ChevronRight className="h-3 w-3 mt-0.5 shrink-0 text-slate-600" />
                   {item}
                 </li>
@@ -352,7 +352,7 @@ function SimpleTab({
         icon={<AlertTriangle className="h-3.5 w-3.5 text-amber-400" />}
         title="What could be affected?"
       >
-        <p className="text-slate-400 leading-relaxed text-xs">{details.impact}</p>
+        <p className="text-slate-600 leading-relaxed text-xs">{details.impact}</p>
       </Section>
     </div>
   );
@@ -728,7 +728,7 @@ function EvidenceTab({ details, requestedCommitSha }: { details: NodeDetails; re
 
       <div
         className="rounded-md border p-3 text-xs text-slate-500 leading-relaxed"
-        style={{ borderColor: "#1a1f28", backgroundColor: "#0c0f14" }}
+        style={{ borderColor: "#E2E8F0", backgroundColor: "#F8FAFC" }}
       >
         <p className="font-medium text-slate-400 mb-1">Analysis Completeness</p>
         <p>
@@ -756,7 +756,7 @@ function Section({
     <div>
       <div className="flex items-center gap-1.5 mb-2">
         {icon}
-        <span className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+        <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">
           {title}
         </span>
       </div>

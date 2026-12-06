@@ -111,8 +111,8 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
       <div
         className="flex items-center gap-2 rounded-md border px-3 py-1.5 transition-colors"
         style={{
-          backgroundColor: "#0c0f14",
-          borderColor: open ? "#2dd4bf55" : "#1a1f28",
+          backgroundColor: "#FFFFFF",
+          borderColor: open ? "#5eead4" : "#CBD5E1",
           width: 240,
         }}
       >
@@ -128,7 +128,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
           onFocus={() => (results.length > 0 || error || hasSnapshot) && setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
           placeholder={disabled ? "No snapshot to search" : "Search nodes…"}
-          className="bg-transparent text-xs text-slate-200 placeholder:text-slate-600 outline-none flex-1 min-w-0 disabled:opacity-50"
+          className="bg-transparent text-xs text-slate-900 placeholder:text-slate-400 outline-none flex-1 min-w-0 disabled:opacity-50"
           aria-label="Search graph nodes"
           disabled={disabled}
         />
@@ -144,8 +144,8 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border shadow-xl overflow-hidden"
           style={{
-            backgroundColor: "#0a0d12",
-            borderColor: "#1a1f28",
+            backgroundColor: "#FFFFFF",
+            borderColor: "#CBD5E1",
             maxHeight: 280,
             overflowY: "auto",
           }}
@@ -187,7 +187,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
       {open && query.trim().length >= 2 && loading && (
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 flex items-center gap-2 rounded-md border px-3 py-2 text-xs text-slate-500"
-          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+          style={{ backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" }}
         >
           <Loader2 className="h-3 w-3 animate-spin text-teal-400" />
           Searching this snapshot…
@@ -197,7 +197,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
       {open && query.trim().length >= 2 && error && (
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border border-amber-400/20 px-3 py-2 text-xs leading-relaxed text-amber-300"
-          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+          style={{ backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" }}
         >
           Search is unavailable: {error}
         </div>
@@ -206,7 +206,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
       {open && query.trim().length >= 2 && !loading && !error && resultState && !hasSnapshot && (
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border px-3 py-2 text-xs leading-relaxed text-slate-500"
-          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+          style={{ backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" }}
         >
           No analyzed snapshot is available for this branch. Sync or finish analysis, then try again.
         </div>
@@ -215,7 +215,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
       {open && query.trim().length >= 2 && hasSnapshot && results.length === 0 && !loading && !error && (
         <div
           className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border px-3 py-2 text-xs text-slate-500"
-          style={{ backgroundColor: "#0a0d12", borderColor: "#1a1f28" }}
+          style={{ backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" }}
         >
           No nodes found for "{query}"
         </div>

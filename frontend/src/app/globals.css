@@ -508,23 +508,23 @@
    over reactflow/dist/style.css, which is imported unlayered too. */
 .prism-graph .react-flow__controls {
   overflow: hidden;
-  border: 1px solid #1a2430;
+  border: 1px solid #CBD5E1;
   border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }
 
 .prism-graph .react-flow__controls-button {
   width: 26px;
   height: 26px;
-  background: #0a1017;
+  background: #FFFFFF;
   border: none;
-  border-bottom: 1px solid #16202a;
-  color: #94a3b8;
+  border-bottom: 1px solid #E2E8F0;
+  color: #475569;
 }
 
 .prism-graph .react-flow__controls-button:hover {
-  background: #101a24;
-  color: #e2e8f0;
+  background: #F1F5F9;
+  color: #0F172A;
 }
 
 .prism-graph .react-flow__controls-button svg {
@@ -536,6 +536,7 @@
 .prism-graph .react-flow__minimap {
   border-radius: 8px;
   overflow: hidden;
+  background: #FFFFFF;
 }
 
 @media (prefers-reduced-motion: reduce) {

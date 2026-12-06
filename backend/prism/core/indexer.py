@@ -485,6 +485,55 @@ def _is_security_sensitive(name: str, signature: str | None = None) -> bool:
 # ── Indexing ──────────────────────────────────────────────
 
 
+def _collect_syntax_error_locations(root: Any, limit: int = 8) -> list[str]:
+    """Collect up to ``limit`` human-readable line:column locations of ERROR/MISSING AST nodes."""
+    locations: list[str] = []
+    stack = [root]
+    while stack and len(locations) < limit:
+        node = stack.pop()
+        is_err = getattr(node, "is_error", False) or getattr(node, "type", None) == "ERROR"
+        is_missing = getattr(node, "is_missing", False)
+        if is_err or is_missing:
+            pt = getattr(node, "start_point", (0, 0))
+            kind = "MISSING" if is_missing else "ERROR"
+            locations.append(f"{kind} at line {pt[0] + 1}:{pt[1] + 1}")
+            if is_err:
+                continue
+        children = getattr(node, "children", None)
+        if children:
+            stack.extend(reversed(children))
+    return locations
+
+
+def _extract_bash_source_import(node: Any, source_bytes: bytes, file_path: str) -> list[IndexedRelationship]:
+    """Extract ``source <script>`` or ``. <script>`` imports in shell scripts."""
+    children = getattr(node, "children", []) or []
+    cmd_name = None
+    arg_text = None
+    for child in children:
+        ctype = getattr(child, "type", None)
+        if ctype == "command_name" and cmd_name is None:
+            cmd_name = _get_text(child, source_bytes).strip()
+        elif cmd_name in ("source", ".") and ctype in ("word", "string", "raw_string", "concatenation"):
+            arg_text = _get_text(child, source_bytes).strip().strip("\"'")
+            break
+    if cmd_name in ("source", ".") and arg_text:
+        line_no = node.start_point[0] + 1 if hasattr(node, "start_point") else 1
+        return [
+            IndexedRelationship(
+                source_symbol=None,
+                target_symbol=arg_text,
+                source_file_path=file_path,
+                target_file_path=None,
+                relation_type=RelationType.IMPORTS,
+                certainty=RelationCertainty.INFERRED,
+                line_number=line_no,
+                evidence=f"Shell source at {file_path}:{line_no}",
+            )
+        ]
+    return []
+
+
 class CodeIndexer:
     """Indexes source files using Tree-sitter for symbol/relationship extraction."""
 
@@ -499,7 +548,8 @@ class CodeIndexer:
 
     def _index_file(self, file_path: str, content: str) -> IndexedFile:
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        lines = content.split("\n")
+        normalized = content.replace("\r\n", "\n")
+        lines = normalized.split("\n")
         line_count = len(lines)
         lang = detect_language(file_path)
         is_test = any(p in file_path.lower() for p in ("test", "_test", ".test.", ".spec.", "tests/"))
@@ -525,38 +575,54 @@ class CodeIndexer:
             return indexed
 
         try:
-            source_bytes = content.encode("utf-8")
+            source_bytes = normalized.encode("utf-8", errors="replace")
             tree = parser.parse(source_bytes)
             root = tree.root_node
-            
-            # TypeScript/TSX files often have advanced features that tree-sitter doesn't fully parse
-            # Treat parse errors as non-critical warnings for these files
-            is_typescript_family = file_path.lower().endswith(('.ts', '.tsx', '.test.ts', '.spec.ts'))
-            is_test_file = any(test_suffix in file_path.lower() for test_suffix in ['.test.', '.spec.'])
-            
-            if getattr(root, "has_error", False):
-                if is_typescript_family or is_test_file:
-                    # TypeScript/TSX and test files often have syntax that tree-sitter doesn't fully parse
-                    # but they're not critical to repo intelligence, so just log and continue
-                    # We extract best-effort symbols from valid portions of the AST
-                    logger.info("parse_warning_typescript_family", file=file_path)
-                    indexed.warnings.append(f"Tree-sitter parse warning (extracting best-effort symbols): {file_path}")
-                else:
-                    # For shell scripts and other languages, extract best-effort symbols anyway
-                    # Tree-sitter bash parser may not support all modern bash features, but we can still extract what we can
-                    logger.warning("parse_error", file=file_path, error="Tree-sitter reported syntax errors, extracting best-effort symbols")
-                    indexed.warnings.append(f"Tree-sitter parse error (extracting best-effort symbols): {file_path}")
-
-            # Extract symbols and relationships even if there are parse warnings
-            # (best-effort extraction from valid AST portions)
             self._walk_tree(root, source_bytes, file_path, indexed)
 
+            if getattr(root, "has_error", False):
+                locations = _collect_syntax_error_locations(root)
+                loc_summary = ", ".join(locations[:3]) if locations else "unknown location"
+                top_children = getattr(root, "children", []) or []
+                non_error_children = sum(
+                    1
+                    for c in top_children
+                    if not (getattr(c, "is_error", False) or getattr(c, "type", None) == "ERROR")
+                )
+                has_recoverable_content = bool(indexed.symbols or indexed.relationships) or (
+                    lang == "shell" and non_error_children > len(locations)
+                )
+                if has_recoverable_content:
+                    indexed.warnings.append(
+                        f"Tree-sitter recovered partial AST in {file_path} ({loc_summary})"
+                    )
+                    logger.debug(
+                        "parse_partial_recovery",
+                        file=file_path,
+                        language=lang,
+                        locations=locations,
+                        symbols=len(indexed.symbols),
+                    )
+                else:
+                    raise ValueError(
+                        f"Tree-sitter reported syntax errors in the source ({loc_summary})"
+                    )
+
         except Exception as e:
-            indexed.is_supported = False
-            indexed.symbols.clear()
-            indexed.relationships.clear()
+            # Preserve partial results even on exception. Only mark as unsupported
+            # if we extracted nothing at all. This allows pipeline to continue when
+            # a file has parse issues but we still got some symbols/relationships.
+            if not indexed.symbols and not indexed.relationships:
+                indexed.is_supported = False
             indexed.errors.append(f"{type(e).__name__}: {e}")
-            logger.warning("parse_error", file=file_path, error=str(e))
+            logger.warning(
+                "parse_error_partial_recovery",
+                file=file_path,
+                language=lang,
+                error=str(e),
+                symbols_recovered=len(indexed.symbols),
+                relationships_recovered=len(indexed.relationships),
+            )
 
         return indexed
 
@@ -572,6 +638,8 @@ class CodeIndexer:
     ) -> None:
         """Walk tree-sitter AST once and extract symbols, calls, imports, and inheritance."""
         node_type = getattr(node, "type", None)
+        if node_type == "ERROR" or getattr(node, "is_error", False):
+            return
 
         new_in_class = in_class
         if node_type in CLASS_CONTEXT_NODE_TYPES:
@@ -593,7 +661,6 @@ class CodeIndexer:
                 content_text = _get_text(node, source_bytes)
                 sym_hash = hashlib.sha256(content_text.encode("utf-8")).hexdigest()
 
-                # In Python, methods are function_definition nodes inside a class.
                 sym_type = SYMBOL_NODE_TYPES[node_type]
                 if in_class and sym_type == SymbolType.FUNCTION:
                     sym_type = SymbolType.METHOD
@@ -645,10 +712,14 @@ class CodeIndexer:
                     evidence=f"Call syntax at {file_path}:{line_no if line_no is not None else '?'}",
                 ))
 
-        # Import detection
+        # Import detection (including Bash source / .)
         if node_type in IMPORT_NODE_TYPES:
             imports = _extract_imports(node, source_bytes, file_path)
             indexed.relationships.extend(imports)
+        elif node_type == "command" and indexed.language == "shell":
+            indexed.relationships.extend(
+                _extract_bash_source_import(node, source_bytes, file_path)
+            )
 
         # Recurse
         if hasattr(node, "children"):
@@ -666,7 +737,6 @@ class CodeIndexer:
     def _extract_signature(self, node: Any, source_bytes: bytes) -> str | None:
         """Extract a function/method signature (first line or declaration)."""
         text = _get_text(node, source_bytes)
-        # Take first line as signature approximation
         first_line = text.split("\n")[0].strip()
         if len(first_line) > 200:
             return first_line[:200] + "..."
@@ -680,58 +750,72 @@ class CodeIndexer:
         reuse_hashes: dict[str, str] | None = None,
     ) -> IndexResult:
         """
-        Index all supported files at a given commit.
-
-        Args:
-            mirror: Git mirror to index
-            commit_sha: Commit to index at
-            file_paths: Optional subset of files to index (for incremental)
-            reuse_hashes: Map of file_path -> content_hash that can be reused
-                         (file was unchanged since last index)
+        Index all supported files at a given commit using bounded memory-aware batches.
         """
         result = IndexResult()
         reuse_hashes = reuse_hashes or {}
+        parse_warning_paths: list[str] = []
 
-        # If no file_paths given, get all files from the commit
         if file_paths is None:
             structure = await mirror.analyze_structure(commit_sha)
             file_paths = [p for p in structure.file_paths if detect_language(p) is not None]
 
+        supported_paths: list[str] = []
         for file_path in file_paths:
             lang = detect_language(file_path)
             if lang is None:
                 result.unsupported.append(file_path)
-                continue
+            else:
+                supported_paths.append(file_path)
 
-            # Check if we can reuse (content hash unchanged)
-            content = await mirror.get_file_content(file_path, commit_sha)
+        semaphore = asyncio.Semaphore(4)
+        batch_size = 32
+
+        async def _process_one(path: str) -> IndexedFile | None:
+            lang = detect_language(path)
+            content = await mirror.get_file_content(path, commit_sha)
             if content is None:
-                result.warnings.append(f"Could not read {file_path}")
-                continue
-
+                result.warnings.append(f"Could not read {path}")
+                return None
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            if reuse_hashes.get(file_path) == content_hash:
-                # Skip — can reuse existing index entry
-                logger.debug("reusing_index_entry", file=file_path)
-                continue
-
+            if reuse_hashes.get(path) == content_hash:
+                logger.debug("reusing_index_entry", file=path)
+                return None
             if lang in CODE_LANGUAGES:
                 result.code_files_processed += 1
+            async with semaphore:
+                return await self.index_file(path, content, mirror)
 
-            indexed_file = await self.index_file(file_path, content, mirror)
-            result.files.append(indexed_file)
+        for idx in range(0, len(supported_paths), batch_size):
+            batch = supported_paths[idx : idx + batch_size]
+            indexed_batch = await asyncio.gather(*(_process_one(p) for p in batch))
+            for indexed_file in indexed_batch:
+                if indexed_file is None:
+                    continue
+                lang = indexed_file.language
+                result.files.append(indexed_file)
+                if indexed_file.warnings:
+                    parse_warning_paths.append(indexed_file.path)
 
-            if indexed_file.errors:
-                # A parse failure is a failed analysis, not merely an unsupported
-                # language. Snapshot persistence uses errors to mark PARTIAL.
-                result.errors.extend(f"{file_path}: {error}" for error in indexed_file.errors)
-            elif not indexed_file.is_supported:
-                result.unsupported.append(file_path)
-                if not indexed_file.parser_available and lang in CODE_LANGUAGES:
-                    result.unsupported_languages[lang] = result.unsupported_languages.get(lang, 0) + 1
+                if indexed_file.errors:
+                    result.errors.extend(f"{indexed_file.path}: {error}" for error in indexed_file.errors)
+                elif not indexed_file.is_supported:
+                    result.unsupported.append(indexed_file.path)
+                    if not indexed_file.parser_available and lang in CODE_LANGUAGES:
+                        result.unsupported_languages[lang] = result.unsupported_languages.get(lang, 0) + 1
 
-            result.total_symbols += len(indexed_file.symbols)
-            result.total_relationships += len(indexed_file.relationships)
+                result.total_symbols += len(indexed_file.symbols)
+                result.total_relationships += len(indexed_file.relationships)
+
+        if parse_warning_paths:
+            examples = ", ".join(parse_warning_paths[:5])
+            remaining = len(parse_warning_paths) - min(len(parse_warning_paths), 5)
+            if remaining:
+                examples += f", and {remaining} more"
+            result.warnings.append(
+                f"Tree-sitter recovered partial AST for {len(parse_warning_paths)} "
+                f"file(s) with localized syntax warnings; examples: {examples}"
+            )
 
         if result.unsupported_languages:
             missing_desc = ", ".join(
@@ -749,6 +833,7 @@ class CodeIndexer:
             relationships=result.total_relationships,
             unsupported=len(result.unsupported),
             unsupported_languages=result.unsupported_languages,
+            partial_recovery_files=len(parse_warning_paths),
             errors=len(result.errors),
         )
         return result

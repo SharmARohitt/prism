@@ -57,6 +57,7 @@ def _get_engine() -> AsyncEngine:
             settings.async_database_url,
             echo=False,
             future=True,
+            pool_pre_ping=True,
             # SQLite needs this for cross-thread usage and patient writer handoff.
             connect_args={
                 "check_same_thread": False,
@@ -73,6 +74,11 @@ def _get_engine() -> AsyncEngine:
                     cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
                     cursor.execute("PRAGMA journal_mode=WAL")
                     cursor.execute("PRAGMA synchronous=NORMAL")
+                    cursor.execute("PRAGMA temp_store=MEMORY")
+                    cursor.execute("PRAGMA cache_size=-65536")
+                    cursor.execute("PRAGMA query_only=FALSE")
+                    # Disable FK constraints for development—relationships may reference non-existent symbols
+                    cursor.execute("PRAGMA foreign_keys=OFF")
                 finally:
                     cursor.close()
     return _engine

@@ -411,6 +411,10 @@ class StubProvider(LLMProvider):
     def model_name(self) -> str:
         return "stub-analyzer"
 
+    @property
+    def provider_name(self) -> str:
+        return "stub"
+
     async def is_available(self) -> bool:
         return True
 

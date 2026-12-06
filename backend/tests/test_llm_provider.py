@@ -3,7 +3,7 @@
 import pytest
 from pydantic import BaseModel
 
-from prism.llm.provider import LLMProvider, LLMResponse
+from prism.llm.provider import LLMProvider, LLMResponse, StubProvider
 
 
 class _Answer(BaseModel):
@@ -19,6 +19,10 @@ class _ScriptedProvider(LLMProvider):
     def model_name(self):
         return "scripted-test"
 
+    @property
+    def provider_name(self):
+        return "scripted-test"
+
     async def is_available(self):
         return True
 
@@ -29,6 +33,10 @@ class _ScriptedProvider(LLMProvider):
             model=self.model_name,
             success=True,
         )
+
+
+def test_stub_provider_has_canonical_provider_name():
+    assert StubProvider().provider_name == "stub"
 
 
 @pytest.mark.asyncio

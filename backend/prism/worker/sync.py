@@ -156,6 +156,24 @@ class AutoSyncScheduler:
         full_name = repo_info["full_name"]
         mirror = GitMirror(repo_id, repo_info["url"], repo_info.get("mirror_path"))
 
+        async with get_session() as session:
+            active_initial = (
+                await session.execute(
+                    select(AnalysisJob.id).where(
+                        AnalysisJob.repository_id == repo_id,
+                        AnalysisJob.job_type == JobType.INITIAL_INGESTION,
+                        AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                    )
+                )
+            ).scalar_one_or_none()
+        if active_initial:
+            logger.info(
+                "auto_sync_waiting_for_initial_ingestion",
+                repo=full_name,
+                job_id=active_initial,
+            )
+            return {"initial_ingestion_active": True, "job_id": active_initial}
+
         if not mirror.exists:
             async with get_session() as session:
                 active = (
@@ -230,7 +248,8 @@ class AutoSyncScheduler:
             ),
         )
         batch_size = max(1, get_settings().sync_branch_batch_size)
-        selected_branches = candidates[:batch_size]
+        remaining_capacity = max(0, batch_size - len(active_branches))
+        selected_branches = candidates[:remaining_capacity]
         for branch_name in selected_branches:
             remote = remote_by_name.get(branch_name)
             if not remote:

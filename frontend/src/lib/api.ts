@@ -233,26 +233,64 @@ export interface BranchComparison {
   semantics: string;
 }
 
+export interface IngestionStageStatus {
+  name: string;
+  key?: string | null;
+  status: string;
+  detail?: string | null;
+  operation?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  processed?: number | null;
+  total?: number | null;
+  error?: string | null;
+  metrics?: Record<string, unknown>;
+}
+
 export interface IngestionStatus {
   repository_id: string;
   job_id: string;
   job_type: string;
   status: string;
+  overall_status?: string;
   progress: number;
   commit_sha: string | null;
   current_step: string | null;
+  worker_status?: string | null;
+  worker_ready?: boolean;
+  worker_id?: string | null;
+  queue_wait_ms?: number | null;
+  retry_count?: number;
+  max_retries?: number;
+  next_retry_at?: string | null;
   languages_detected: Record<string, number>;
   files_indexed: number;
   symbols_indexed: number;
+  relationships_indexed?: number;
   unsupported_languages: Record<string, number>;
   branches_discovered: number;
   branches_accessible: number;
+  stages?: IngestionStageStatus[];
+  llm_status?: Record<string, unknown>;
+  metrics?: Record<string, unknown>;
+  repository_overview?: {
+    summary?: string;
+    languages?: Record<string, number>;
+    modules?: Array<{ name: string; file_count: number }>;
+    entry_points?: string[];
+    manifests?: string[];
+    internal_dependencies?: Array<{ source: string | null; target: string | null; type: string }>;
+    ai_enrichment_status?: string;
+    llm_available?: boolean;
+  } | null;
   errors: string[];
   warnings: string[];
   error_message: string | null;
   // Truthfulness fields
   has_symbols: boolean;
   has_accessible_branches: boolean;
+  selected_branch_ready: boolean;
   indexing_status: "complete" | "partial" | "failed" | "pending";
   indexing_summary: string;
 }
@@ -595,14 +633,46 @@ export const api = {
     }),
 
   deleteRepo: (id: string) =>
-    apiFetch<{ deleted: boolean; repository_id: string }>(
+    apiFetch<{ deleted: boolean; repository_id: string; freed_bytes?: number; cancelled_jobs?: number }>(
       `/api/repositories/${id}`,
       { method: "DELETE" }
     ),
 
+  getStorageSummary: () =>
+    apiFetch<{
+      repository_count: number;
+      total_snapshots: number;
+      total_mirror_bytes: number;
+      total_workspace_bytes: number;
+      total_bytes: number;
+      repositories: Array<{
+        repository_id: string;
+        full_name: string;
+        is_active: boolean;
+        snapshot_count: number;
+        active_jobs: number;
+        mirror_bytes: number;
+        workspace_bytes: number;
+        total_bytes: number;
+      }>;
+    }>("/api/repositories/storage-summary"),
+
+  clearAllRepos: (confirm = "CLEAR_ALL_REPOSITORIES") =>
+    apiFetch<{
+      cleared: boolean;
+      deleted: number;
+      freed_bytes: number;
+      cancelled_jobs: number;
+      verified_clean: boolean;
+      message: string;
+    }>("/api/repositories/clear", {
+      method: "POST",
+      body: JSON.stringify({ confirm }),
+    }),
+
   deleteAllRepos: () =>
-    apiFetch<{ deleted: number; message: string }>(
-      "/api/repositories",
+    apiFetch<{ deleted: number; message: string; freed_bytes?: number }>(
+      "/api/repositories?confirm=CLEAR_ALL_REPOSITORIES",
       { method: "DELETE" }
     ),
 

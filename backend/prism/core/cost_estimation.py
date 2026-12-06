@@ -97,10 +97,6 @@ async def get_monthly_spending(provider: str | None = None) -> dict[str, float]:
     Returns:
         Dictionary mapping provider names to USD spent this month
     """
-    settings = get_settings()
-    if not settings.llm_enabled or not settings.llm_explanation_budget_enabled:
-        return {}
-    
     today = datetime.now(timezone.utc).date()
     # First day of current month
     month_start = today.replace(day=1)

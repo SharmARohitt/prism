@@ -1,0 +1,2541 @@
+{
+  "analysis_jobs": {
+    "columns": 21,
+    "rows": 1980,
+    "foreign_keys": 2,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "job_type",
+        "type": "VARCHAR(17)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(9)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "pr_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "progress",
+        "type": "FLOAT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "error_message",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "result_data",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "started_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "completed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "payload",
+        "type": "JSON",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "idempotency_key",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "attempt",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "max_attempts",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "lease_until",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "updated_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "worker_id",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "next_retry_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "cancelled_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "audit_events": {
+    "columns": 6,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "actor",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "action",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "details",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "branch_commits": {
+    "columns": 3,
+    "rows": 1829638,
+    "foreign_keys": 2,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "branch_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": true
+      },
+      {
+        "name": "first_seen_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "branch_impacts": {
+    "columns": 9,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "branch_name",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "summary",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "detail",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "context_hash",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzer_version",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "branches": {
+    "columns": 17,
+    "rows": 2075,
+    "foreign_keys": 1,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "name",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "head_commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_default",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "last_synced_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzed_commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_production",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_security_review",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_accessible",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_deleted",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "deleted_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "sync_status",
+        "type": "VARCHAR(16)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "review_state",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "last_successful_analysis_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analysis_error",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "commit_file_changes": {
+    "columns": 12,
+    "rows": 20956,
+    "foreign_keys": 1,
+    "indexes": 3,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "path",
+        "type": "VARCHAR(1024)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "old_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "additions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "deletions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "old_content_hash",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "content_hash",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "patch",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "hunks",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "commit_security_reviews": {
+    "columns": 12,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "branch_context",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzer_version",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "summary",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "changed_components",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "questions",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "controls",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "limitations",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "commits": {
+    "columns": 21,
+    "rows": 51210,
+    "foreign_keys": 1,
+    "indexes": 3,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "message",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "author_name",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "author_email",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "committed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "parent_shas",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_merge",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "stats_additions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "stats_deletions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "files_changed",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "explanation",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "explanation_model",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "explanation_detail",
+        "type": "JSON",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "changed_files_detail",
+        "type": "JSON",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analysis_status",
+        "type": "VARCHAR(16)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analysis_version",
+        "type": "INTEGER",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analysis_error",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "last_analyzed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "evidence_refs": {
+    "columns": 10,
+    "rows": 0,
+    "foreign_keys": 2,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "finding_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "review_report_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "file_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "line_start",
+        "type": "INTEGER",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "line_end",
+        "type": "INTEGER",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "code_snippet",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "source_type",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "description",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "explanation_cache": {
+    "columns": 7,
+    "rows": 0,
+    "foreign_keys": 2,
+    "indexes": 4,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "context_hash",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "explanation_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "hit_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "updated_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "explanation_versions": {
+    "columns": 21,
+    "rows": 2009,
+    "foreign_keys": 2,
+    "indexes": 3,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "generation",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "supersedes_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "summary",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "detail",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzer_version",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "model",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "branch_context",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "context_hash",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "evidence",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "uncertainty",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_current",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "requested_provider",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "requested_model",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "actual_provider",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "actual_model",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "fallback_reason",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "generation_status",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "file_entries": {
+    "columns": 9,
+    "rows": 1714420,
+    "foreign_keys": 1,
+    "indexes": 4,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "path",
+        "type": "VARCHAR(1024)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "content_hash",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "language",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "line_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_supported",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_test",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "blob_sha",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "findings": {
+    "columns": 14,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "review_report_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "title",
+        "type": "VARCHAR(512)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "description",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "severity",
+        "type": "VARCHAR(8)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "confidence",
+        "type": "VARCHAR(10)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "file_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "line_range",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "category",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "rule_id",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "scanner_source",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_blocking",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_review_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "index_versions": {
+    "columns": 27,
+    "rows": 657,
+    "foreign_keys": 1,
+    "indexes": 3,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(11)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "languages",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "files_indexed",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "symbols_indexed",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "relationships_indexed",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "files_unsupported",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "errors",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "warnings",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "started_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "completed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "branch_name",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "parent_index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "base_sha",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzer_version",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "context_manifest",
+        "type": "JSON",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "reused_files",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "source_size_bytes",
+        "type": "BIGINT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "source_file_count",
+        "type": "INTEGER",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "source_size_measured_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "git_tree_sha",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "snapshot_version",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_active",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_archived",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "policies": {
+    "columns": 9,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "name",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "required_checks",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "block_on_severity",
+        "type": "VARCHAR(8)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "require_scanner_results",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "escalate_security_sensitive",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_default",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "provider_cooldowns": {
+    "columns": 4,
+    "rows": 0,
+    "foreign_keys": 0,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "provider_name",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "reason",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "until_timestamp",
+        "type": "FLOAT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "provider_metrics": {
+    "columns": 11,
+    "rows": 0,
+    "foreign_keys": 0,
+    "indexes": 4,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "provider_name",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "metric_date",
+        "type": "DATE",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "request_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "token_count_input",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "token_count_output",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "estimated_cost_usd",
+        "type": "FLOAT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "error_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "rate_limited_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "last_updated",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "pull_requests": {
+    "columns": 18,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "pr_number",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "title",
+        "type": "VARCHAR(1024)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "author",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "base_sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "head_sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "base_branch",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "head_branch",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "body",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "state",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "merged_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "merge_commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "additions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "deletions",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "changed_files",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "review_state",
+        "type": "VARCHAR(64)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "relationships": {
+    "columns": 12,
+    "rows": 25448184,
+    "foreign_keys": 3,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "source_symbol_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "target_symbol_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "source_file_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "target_file_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "relation_type",
+        "type": "VARCHAR(12)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "certainty",
+        "type": "VARCHAR(19)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "line_number",
+        "type": "INTEGER",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "source_symbol_name",
+        "type": "VARCHAR(512)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "target_symbol_name",
+        "type": "VARCHAR(512)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "evidence",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "repositories": {
+    "columns": 18,
+    "rows": 20,
+    "foreign_keys": 0,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "url",
+        "type": "VARCHAR(2048)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "provider",
+        "type": "VARCHAR(9)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "full_name",
+        "type": "VARCHAR(512)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "default_branch",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "mirror_path",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "description",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_active",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "updated_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "selected_branch",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "production_branch",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "security_review_branch",
+        "type": "VARCHAR(256)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "mirror_size_bytes",
+        "type": "BIGINT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "mirror_size_measured_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "active_index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "sync_state",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "sync_error",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "repository_snapshots": {
+    "columns": 14,
+    "rows": 0,
+    "foreign_keys": 2,
+    "indexes": 4,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "tree_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "file_count",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "byte_count",
+        "type": "BIGINT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "language_counts",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "indexed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_published",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "published_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "retain_until",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "updated_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "review_reports": {
+    "columns": 20,
+    "rows": 0,
+    "foreign_keys": 2,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "pull_request_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "base_sha",
+        "type": "VARCHAR(40)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "review_state",
+        "type": "VARCHAR(30)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "change_summary",
+        "type": "TEXT",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "functional_purpose",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "affected_components",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "potential_security_impacts",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "executive_summary",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "technical_evidence",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "uncertainty",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analysis_coverage",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "recommended_action",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "required_checks",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "llm_model",
+        "type": "VARCHAR(128)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "is_stale",
+        "type": "BOOLEAN",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "scanner_results": {
+    "columns": 8,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 1,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "scanner_type",
+        "type": "VARCHAR(9)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(40)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "raw_data",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "summary",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "symbols": {
+    "columns": 14,
+    "rows": 1845296,
+    "foreign_keys": 2,
+    "indexes": 4,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "file_entry_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "index_version_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "name",
+        "type": "VARCHAR(512)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "qualified_name",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "symbol_type",
+        "type": "VARCHAR(9)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "start_line",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "end_line",
+        "type": "INTEGER",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "signature",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "content_hash",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "docstring",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "entity_key",
+        "type": "VARCHAR(1024)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "previous_symbol_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "parent_symbol",
+        "type": "VARCHAR(512)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "unused_analyses": {
+    "columns": 6,
+    "rows": 8,
+    "foreign_keys": 1,
+    "indexes": 2,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "commit_sha",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "analyzer_version",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "result",
+        "type": "JSON",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "created_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  },
+  "webhook_events": {
+    "columns": 10,
+    "rows": 0,
+    "foreign_keys": 1,
+    "indexes": 3,
+    "column_details": [
+      {
+        "name": "id",
+        "type": "VARCHAR(36)",
+        "nullable": false,
+        "primary_key": true,
+        "foreign_key": false
+      },
+      {
+        "name": "provider",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "delivery_id",
+        "type": "VARCHAR(256)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "event_type",
+        "type": "VARCHAR(128)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "repository_id",
+        "type": "VARCHAR(36)",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": true
+      },
+      {
+        "name": "payload_hash",
+        "type": "VARCHAR(64)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR(32)",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "error_message",
+        "type": "TEXT",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "received_at",
+        "type": "DATETIME",
+        "nullable": false,
+        "primary_key": false,
+        "foreign_key": false
+      },
+      {
+        "name": "processed_at",
+        "type": "DATETIME",
+        "nullable": true,
+        "primary_key": false,
+        "foreign_key": false
+      }
+    ]
+  }
+}

@@ -9,11 +9,12 @@ from sqlalchemy import func, select
 
 from prism.core.explainer import ChangeContext, CommitFacts
 from prism.core.explanation_history import append_explanation, current_explanation
-from prism.core.git_mirror import GitMirror
+from prism.core.git_mirror import BranchDiscovery, BranchRef, GitMirror
 from prism.database import get_session
 from prism.models import (
     AnalysisJob,
     Branch,
+    BranchSyncStatus,
     Commit,
     ExplanationVersion,
     IndexVersion,
@@ -642,8 +643,11 @@ async def test_branch_discovery_transient_error_retry(db_setup):
         errors=["feature: temporary network error - will retry"],
     )
 
+    async def discover_branches(self, **kwargs):
+        return discovery
+
     _, changed = await persist_branch_discovery(
-        type("Mirror", (), {"discover_branches": lambda self, **kw: discovery})(),
+        type("Mirror", (), {"discover_branches": discover_branches})(),
         "transient-error-repo",
     )
 
@@ -706,8 +710,11 @@ async def test_branch_discovery_permanent_error_failed(db_setup):
         errors=["restricted: Permission denied accessing branch"],
     )
 
+    async def discover_branches(self, **kwargs):
+        return discovery
+
     _, changed = await persist_branch_discovery(
-        type("Mirror", (), {"discover_branches": lambda self, **kw: discovery})(),
+        type("Mirror", (), {"discover_branches": discover_branches})(),
         "permanent-error-repo",
     )
 

@@ -88,9 +88,14 @@ class Settings(BaseSettings):
     codeql_enabled: bool = False
 
     # ── Worker ──
-    worker_concurrency: int = 2
-    interactive_worker_concurrency: int = Field(default=1, ge=1)
+    worker_concurrency: int = Field(default=4, ge=1)
+    interactive_worker_concurrency: int = Field(default=3, ge=1)
+    max_concurrent_jobs_per_repo: int = Field(default=1, ge=1)
     job_timeout_seconds: int = 600
+    git_clone_timeout_seconds: int = Field(default=300, ge=30)
+    git_fetch_timeout_seconds: int = Field(default=120, ge=15)
+    stage_timeout_seconds: int = Field(default=600, ge=30)
+    max_index_file_bytes: int = Field(default=2 * 1024 * 1024, ge=65536)
     mirror_size_measurement_interval_seconds: int = Field(default=21600, ge=0)
     initial_ingestion_branch_limit: int = Field(default=8, ge=1)
 

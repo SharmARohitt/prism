@@ -131,12 +131,16 @@ class RepoStructure:
     commit_sha: str
     file_paths: list[str] = field(default_factory=list)
     languages: dict[str, int] = field(default_factory=dict)
+    folders: list[str] = field(default_factory=list)
+    entry_points: list[str] = field(default_factory=list)
     build_files: list[str] = field(default_factory=list)
     test_files: list[str] = field(default_factory=list)
     doc_files: list[str] = field(default_factory=list)
     ci_files: list[str] = field(default_factory=list)
     config_files: list[str] = field(default_factory=list)
     manifest_files: list[str] = field(default_factory=list)
+    skipped_ignored_files: int = 0
+    skipped_large_or_binary_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -185,12 +189,37 @@ BUILD_FILES = {
     "Makefile", "CMakeLists.txt", "requirements.txt", "Gemfile",
 }
 
+ENTRY_POINT_NAMES = {
+    "main.py", "app.py", "server.py", "wsgi.py", "asgi.py", "manage.py", "cli.py",
+    "index.ts", "index.tsx", "index.js", "main.ts", "main.tsx", "main.js", "server.ts", "server.js",
+    "main.go", "main.rs", "lib.rs", "program.cs", "startup.cs",
+}
+
+IGNORED_DIR_NAMES = {
+    ".git", "node_modules", ".next", ".nuxt", "dist", "build", "target", "out",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".venv", "venv", "obj", "coverage", ".turbo", ".cache", ".parcel-cache",
+}
+
 CI_DIRS = {".github/workflows", ".gitlab/ci", ".circleci"}
 CI_FILES = {"Jenkinsfile", ".travis.yml", "azure-pipelines.yml"}
 
 TEST_PATTERNS = {"test_", "_test.", ".test.", ".spec.", "tests/", "/test/"}
 DOC_PATTERNS = {"README", "CHANGELOG", "ARCHITECTURE", "CONTRIBUTING", "docs/"}
 CONFIG_PATTERNS = {".env", "config", "docker-compose", "Dockerfile", ".dockerignore"}
+
+
+def is_ignored_repo_path(file_path: str) -> bool:
+    """Return True if a repository path sits inside a generated/dependency directory."""
+    normalized = file_path.replace("\\", "/")
+    parts = [p for p in normalized.split("/")[:-1] if p]
+    if any(part in IGNORED_DIR_NAMES for part in parts):
+        return True
+    # Ignore C#/.NET build outputs (bin/Debug, bin/Release) while keeping custom bin/*.sh scripts.
+    for idx in range(len(parts) - 1):
+        if parts[idx] == "bin" and parts[idx + 1] in ("Debug", "Release"):
+            return True
+    return False
 
 
 def detect_language(file_path: str) -> str | None:
@@ -456,6 +485,7 @@ class GitMirror:
 
     _mirror_locks: dict[str, Any] = {}
     _mirror_locks_guard = threading.Lock()
+    _async_locks: dict[str, asyncio.Lock] = {}
 
     def __init__(
         self,
@@ -478,6 +508,15 @@ class GitMirror:
         with cls._mirror_locks_guard:
             return cls._mirror_locks.setdefault(key, threading.RLock())
 
+    @classmethod
+    def _async_lock_for_path(cls, path: Path | str) -> asyncio.Lock:
+        key = os.path.normcase(str(Path(path).resolve()))
+        lock = cls._async_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            cls._async_locks[key] = lock
+        return lock
+
     async def _run_blocking(self, operation: Callable[[], _T]) -> _T:
         """Run a complete Git operation off-loop and serialize cached Repo access."""
         def _run() -> _T:
@@ -490,6 +529,10 @@ class GitMirror:
         # GIT_CONFIG_* can carry arbitrary -c options, including URL rewrites
         # and transport commands. Start from a clean command scope every time.
         env = _base_git_env()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_ASKPASS"] = "true"
+        env.setdefault("GIT_HTTP_LOW_SPEED_LIMIT", "1024")
+        env.setdefault("GIT_HTTP_LOW_SPEED_TIME", "60")
         token = get_settings().github_token
         if (
             token
@@ -686,6 +729,8 @@ class GitMirror:
         branches: list[str] | tuple[str, ...] | None = None,
     ) -> str:
         """Refresh remote heads, optionally restricting transfer to named branches."""
+        import time as _time
+
         if branches is not None:
             for branch in branches:
                 if not is_valid_ref_name(branch):
@@ -698,6 +743,14 @@ class GitMirror:
                 raise ValueError("At least one branch is required")
         else:
             refspecs = ("+refs/heads/*:refs/remotes/origin/*",)
+
+        settings = get_settings()
+        is_initial = self._repo is None and not self.exists
+        timeout_seconds = (
+            getattr(settings, "git_clone_timeout_seconds", 300)
+            if is_initial
+            else getattr(settings, "git_fetch_timeout_seconds", 120)
+        )
 
         def _fetch() -> str:
             cloned = self._repo is None and not self.exists
@@ -717,11 +770,24 @@ class GitMirror:
                 self._fetch_remote(repo, target, env, *refspecs, options=("--prune",))
             return repo.head.commit.hexsha
 
-        head_sha = await self._run_blocking(_fetch)
+        started = _time.monotonic()
+        async with self._async_lock_for_path(self.mirror_dir):
+            try:
+                head_sha = await asyncio.wait_for(self._run_blocking(_fetch), timeout=timeout_seconds)
+            except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                if is_initial and not self.exists:
+                    self._remove_partial()
+                if isinstance(exc, asyncio.TimeoutError):
+                    raise RuntimeError(
+                        f"Git {'clone' if is_initial else 'fetch'} timed out after {timeout_seconds}s"
+                    ) from exc
+                raise
         logger.info(
             "fetched_repository",
             repo_id=self.repo_id,
             branches=list(branches) if branches is not None else None,
+            duration_ms=round((_time.monotonic() - started) * 1000),
+            initial_clone=is_initial,
         )
         return head_sha
 
@@ -774,7 +840,10 @@ class GitMirror:
     def _fallback_local_default_branch(self, repo: Repo) -> str | None:
         """Resolve default branch from local mirror refs when remote HEAD probe fails."""
         try:
-            sym = repo.git.symbolic_ref("refs/remotes/origin/HEAD").strip()
+            symbolic_ref = repo.git.symbolic_ref("refs/remotes/origin/HEAD")
+            if not isinstance(symbolic_ref, str):
+                symbolic_ref = ""
+            sym = symbolic_ref.strip()
             if sym.startswith("refs/remotes/origin/"):
                 candidate = sym[len("refs/remotes/origin/"):]
                 try:
@@ -782,14 +851,16 @@ class GitMirror:
                     return candidate
                 except (git.BadName, git.GitCommandError, ValueError):
                     pass
-        except git.GitCommandError:
+        except (git.GitCommandError, AttributeError):
             pass
 
         available: list[str] = []
         for namespace in ("refs/remotes/origin", "refs/heads"):
             try:
                 raw = repo.git.for_each_ref(namespace, format="%(refname)")
-            except git.GitCommandError:
+            except (git.GitCommandError, AttributeError):
+                continue
+            if not isinstance(raw, str):
                 continue
             prefix = namespace + "/"
             for line in raw.splitlines():
@@ -857,7 +928,9 @@ class GitMirror:
                         namespace,
                         format="%(refname)",
                     )
-                except git.GitCommandError:
+                except (git.GitCommandError, AttributeError):
+                    continue
+                if not isinstance(raw_refs, str):
                     continue
                 prefix = namespace + "/"
                 for line in raw_refs.splitlines():
@@ -1402,41 +1475,75 @@ class GitMirror:
         return await self._run_blocking(_read)
 
     async def analyze_structure(self, commit_sha: str | None = None) -> RepoStructure:
-        """Inspect repository structure: files, languages, build/CI/docs."""
+        """Inspect repository structure: files, languages, folders, manifests, and entry points."""
+        max_file_bytes = getattr(get_settings(), "max_index_file_bytes", 2 * 1024 * 1024)
+
         def _read() -> RepoStructure:
             repo = self._get_repo()
             sha = commit_sha or repo.head.commit.hexsha
             tree = repo.commit(sha).tree
             structure = RepoStructure(commit_sha=sha)
+            folders_seen: set[str] = set()
 
             for blob in tree.traverse():
-                if blob.type == "blob":
-                    path = str(blob.path)
-                    structure.file_paths.append(path)
+                if blob.type != "blob":
+                    continue
+                path = str(blob.path).replace("\\", "/")
+                if is_ignored_repo_path(path):
+                    structure.skipped_ignored_files += 1
+                    continue
 
-                    lang = detect_language(path)
-                    if lang:
-                        structure.languages[lang] = structure.languages.get(lang, 0) + 1
+                blob_size = getattr(blob, "size", 0) or 0
+                if isinstance(blob_size, int) and blob_size > max_file_bytes:
+                    structure.skipped_large_or_binary_files += 1
+                    continue
 
-                    basename = Path(path).name
+                lang = detect_language(path)
+                if lang is None:
+                    # Guard against binary assets masquerading without extension or unknown suffixes
+                    try:
+                        head = blob.data_stream.read(512)
+                        if isinstance(head, (bytes, bytearray)) and b"\x00" in head:
+                            structure.skipped_large_or_binary_files += 1
+                            continue
+                    except Exception:
+                        pass
 
-                    if basename in BUILD_FILES:
-                        structure.build_files.append(path)
-                    if any(path.startswith(ci_dir) or ci_dir in path for ci_dir in CI_DIRS) or basename in CI_FILES:
-                        structure.ci_files.append(path)
-                    if any(p in path.lower() for p in TEST_PATTERNS):
-                        structure.test_files.append(path)
-                    if any(p in path.upper() for p in DOC_PATTERNS) or path.endswith(".md"):
-                        structure.doc_files.append(path)
-                    if any(p in path.lower() for p in CONFIG_PATTERNS) or basename.startswith("."):
-                        structure.config_files.append(path)
-                    if basename in ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml"):
-                        structure.manifest_files.append(path)
+                structure.file_paths.append(path)
+                if "/" in path:
+                    top_folder = path.split("/", 1)[0]
+                    folders_seen.add(top_folder)
+                    parent_dir = str(Path(path).parent).replace("\\", "/")
+                    if parent_dir != ".":
+                        folders_seen.add(parent_dir)
 
+                if lang:
+                    structure.languages[lang] = structure.languages.get(lang, 0) + 1
+
+                basename = Path(path).name
+                if basename.lower() in ENTRY_POINT_NAMES:
+                    structure.entry_points.append(path)
+                if basename in BUILD_FILES:
+                    structure.build_files.append(path)
+                if any(path.startswith(ci_dir) or ci_dir in path for ci_dir in CI_DIRS) or basename in CI_FILES:
+                    structure.ci_files.append(path)
+                if any(p in path.lower() for p in TEST_PATTERNS):
+                    structure.test_files.append(path)
+                if any(p in path.upper() for p in DOC_PATTERNS) or path.endswith(".md"):
+                    structure.doc_files.append(path)
+                if any(p in path.lower() for p in CONFIG_PATTERNS) or basename.startswith("."):
+                    structure.config_files.append(path)
+                if basename in ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml"):
+                    structure.manifest_files.append(path)
+
+            structure.folders = sorted(folders_seen)
             logger.info(
                 "analyzed_structure",
                 commit=sha[:12],
                 files=len(structure.file_paths),
+                folders=len(structure.folders),
+                skipped_ignored=structure.skipped_ignored_files,
+                skipped_large_or_binary=structure.skipped_large_or_binary_files,
                 languages=structure.languages,
             )
             return structure
@@ -1467,6 +1574,56 @@ class GitMirror:
 
         return await self._run_blocking(_check)
 
+    @staticmethod
+    def _parse_batch_git_log(raw_output: str) -> list[dict]:
+        """Parse output from ``git log --format=%x1e... --numstat`` in one pass."""
+        commits: list[dict] = []
+        for record in raw_output.split("\x1e"):
+            if not record.strip():
+                continue
+            parts = record.split("\x1f", 6)
+            if len(parts) < 6:
+                continue
+            sha = parts[0].strip()
+            parent_line = parts[1].strip()
+            author_name = parts[2].strip()
+            author_email = parts[3].strip()
+            committed_at = parts[4].strip() or None
+            message = parts[5].strip()
+            numstat_raw = parts[6] if len(parts) > 6 else ""
+
+            parent_shas = parent_line.split() if parent_line else []
+            additions = 0
+            deletions = 0
+            files_changed: list[str] = []
+            for stat_line in numstat_raw.splitlines():
+                if not stat_line.strip():
+                    continue
+                stat_parts = stat_line.split("\t", 2)
+                if len(stat_parts) != 3:
+                    continue
+                add_str, del_str, path = stat_parts
+                if add_str.isdigit():
+                    additions += int(add_str)
+                if del_str.isdigit():
+                    deletions += int(del_str)
+                if path:
+                    files_changed.append(path)
+
+            commits.append({
+                "sha": sha,
+                "message": message,
+                "author_name": author_name,
+                "author_email": author_email,
+                "committed_at": committed_at,
+                "parent_shas": parent_shas,
+                "is_merge": len(parent_shas) >= 2,
+                "stats_additions": additions,
+                "stats_deletions": deletions,
+                "files_changed": files_changed,
+            })
+        return commits
+
     def _read_commit_history(
         self,
         repo: Repo,
@@ -1480,6 +1637,23 @@ class GitMirror:
             raise ValueError("Invalid previous commit SHA")
         ref = self._resolve_ref(branch) if branch else "HEAD"
         revision = f"{since_sha}..{ref}" if since_sha else ref
+
+        # Fast path for real GitPython Repo: 1 git log call avoids spawning N subprocesses via commit.stats.
+        if isinstance(repo, Repo):
+            fmt = "%x1e%H%x1f%P%x1f%aN%x1f%aE%x1f%aI%x1f%B%x1f"
+            base_args = ["--no-renames", f"--format={fmt}"]
+            if limit is not None:
+                base_args.extend(["-n", str(limit)])
+            if include_stats:
+                base_args.append("--numstat")
+            try:
+                raw = repo.git.log(revision, *base_args)
+            except git.GitCommandError:
+                if not since_sha:
+                    raise
+                raw = repo.git.log(ref, *base_args)
+            return self._parse_batch_git_log(raw)
+
         try:
             git_commits = list(repo.iter_commits(revision, max_count=limit))
         except git.GitCommandError:
@@ -1548,6 +1722,8 @@ class GitMirror:
 
     def cleanup(self) -> None:
         """Remove the mirror directory."""
+        if self._repo is not None:
+            self._repo.close()
+            self._repo = None
         if self.mirror_dir.exists():
             shutil.rmtree(self.mirror_dir, ignore_errors=True)
-        self._repo = None

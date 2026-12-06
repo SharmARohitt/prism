@@ -512,6 +512,15 @@ async def test_initial_ingestion_reports_partial_branch_failure(
         return real_git_mirror(*args, **kwargs)
 
     monkeypatch.setattr(task_worker, "GitMirror", local_git_mirror)
+    monkeypatch.setattr(
+        task_worker,
+        "get_settings",
+        lambda: SimpleNamespace(
+            initial_ingestion_branch_limit=8,
+            sync_interval_seconds=0,
+            mirror_size_measurement_interval_seconds=0,
+        ),
+    )
 
     async def fake_history(_mirror, _repo_id, branch_name, **_kwargs):
         if branch_name == "feature":
@@ -1209,17 +1218,21 @@ async def test_pending_dispatch_orders_onboarding_and_role_branches_first(db_set
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sync_interval, expected_processed", [(300, 1), (0, 9)])
-async def test_initial_ingestion_bounds_large_branch_backlog(
+@pytest.mark.parametrize(
+    "branch_count, sync_interval, expected_processed",
+    [(4, 300, 1), (9, 300, 1), (9, 0, 9)],
+)
+async def test_initial_ingestion_prioritizes_selected_branch_and_defers_backlog(
     db_setup,
     mock_git_repo,
     tmp_path,
     monkeypatch,
+    branch_count,
     sync_interval,
     expected_processed,
 ):
     source = git.Repo(mock_git_repo)
-    for index in range(8):
+    for index in range(branch_count - 1):
         source.git.branch(f"feature-{index}")
     mirror = await _local_mirror(mock_git_repo, tmp_path)
     async with get_session() as session:
@@ -1279,9 +1292,9 @@ async def test_initial_ingestion_bounds_large_branch_backlog(
         "repository_id": "reliability-repo",
     })
 
-    assert result["branches_discovered"] == 9
+    assert result["branches_discovered"] == branch_count
     assert result["branches_processed"] == expected_processed
-    assert result["branches_deferred"] == 9 - expected_processed
+    assert result["branches_deferred"] == branch_count - expected_processed
     assert len(history_branches) == expected_processed
     assert len(snapshot_branches) == expected_processed
     if sync_interval > 0:
@@ -1416,6 +1429,210 @@ async def test_auto_sync_bounds_branch_fanout_and_prioritizes_selected_branch(
     assert all(
         call.kwargs["previous_head_sha"] is None
         for call in enqueue.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_sync_skips_repository_during_initial_ingestion(db_setup, monkeypatch):
+    async with get_session() as session:
+        session.add(Repository(
+            id="initial-sync-repo",
+            url="https://example.com/initial-sync.git",
+            provider=RepoProvider.GITHUB,
+            full_name="example/initial-sync",
+            mirror_path="/tmp/initial-sync-mirror",
+        ))
+        session.add(AnalysisJob(
+            id="initial-sync-job",
+            repository_id="initial-sync-repo",
+            job_type=JobType.INITIAL_INGESTION,
+            status=JobStatus.RUNNING,
+        ))
+        await session.commit()
+
+    fetch = AsyncMock()
+    enqueue = AsyncMock()
+
+    class FakeMirror:
+        exists = True
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def fetch(self, branches=None):
+            await fetch(branches)
+
+    monkeypatch.setattr("prism.worker.sync.GitMirror", FakeMirror)
+    monkeypatch.setattr(task_worker, "create_and_enqueue_job", enqueue)
+
+    from prism.worker.sync import AutoSyncScheduler
+
+    result = await AutoSyncScheduler()._check_repository({
+        "id": "initial-sync-repo",
+        "url": "https://example.com/initial-sync.git",
+        "full_name": "example/initial-sync",
+        "mirror_path": "/tmp/initial-sync-mirror",
+        "selected_branch": "main",
+        "default_branch": "main",
+        "production_branch": None,
+        "security_review_branch": None,
+    })
+
+    assert result == {
+        "initial_ingestion_active": True,
+        "job_id": "initial-sync-job",
+    }
+    fetch.assert_not_awaited()
+    enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_incremental_job_skips_while_initial_ingestion_is_active(db_setup, monkeypatch):
+    async with get_session() as session:
+        session.add(Repository(
+            id="incremental-wait-repo",
+            url="https://example.com/incremental-wait.git",
+            provider=RepoProvider.GITHUB,
+            full_name="example/incremental-wait",
+        ))
+        session.add_all([
+            AnalysisJob(
+                id="incremental-wait-initial",
+                repository_id="incremental-wait-repo",
+                job_type=JobType.INITIAL_INGESTION,
+                status=JobStatus.RUNNING,
+            ),
+            AnalysisJob(
+                id="incremental-wait-job",
+                repository_id="incremental-wait-repo",
+                job_type=JobType.INCREMENTAL_INDEX,
+                status=JobStatus.RUNNING,
+            ),
+        ])
+        await session.commit()
+
+    def unexpected_mirror(*args, **kwargs):
+        pytest.fail("incremental job must not access the mirror during initial ingestion")
+
+    monkeypatch.setattr(task_worker, "GitMirror", unexpected_mirror)
+
+    result = await handle_incremental_index({
+        "job_id": "incremental-wait-job",
+        "repository_id": "incremental-wait-repo",
+        "branch_name": "main",
+    })
+
+    assert result == {
+        "skipped": True,
+        "reason": "initial_ingestion_active",
+        "initial_job_id": "incremental-wait-initial",
+    }
+
+
+@pytest.mark.asyncio
+async def test_ingestion_status_tracks_selected_running_job_before_other_queued_jobs(db_setup):
+    selected_sha = "a" * 40
+    async with get_session() as session:
+        session.add(Repository(
+            id="status-repo",
+            url="https://example.com/status.git",
+            provider=RepoProvider.GITHUB,
+            full_name="example/status",
+            selected_branch="main",
+            default_branch="main",
+        ))
+        session.add_all([
+            Branch(
+                repository_id="status-repo",
+                name="main",
+                head_commit_sha=selected_sha,
+                is_accessible=True,
+                sync_status=BranchSyncStatus.PENDING,
+            ),
+            AnalysisJob(
+                id="status-initial",
+                repository_id="status-repo",
+                job_type=JobType.INITIAL_INGESTION,
+                status=JobStatus.RUNNING,
+                progress=5,
+                result_data={"stage": "cloning"},
+            ),
+            AnalysisJob(
+                id="status-main",
+                repository_id="status-repo",
+                job_type=JobType.INCREMENTAL_INDEX,
+                status=JobStatus.RUNNING,
+                progress=25,
+                payload={"branch_name": "main"},
+                result_data={"stage": "history"},
+            ),
+            AnalysisJob(
+                id="status-feature",
+                repository_id="status-repo",
+                job_type=JobType.INCREMENTAL_INDEX,
+                status=JobStatus.QUEUED,
+                payload={"branch_name": "feature"},
+            ),
+        ])
+        await session.commit()
+
+    from prism.api.routes.repositories import get_ingestion_status
+
+    async with get_session() as session:
+        response = await get_ingestion_status("status-repo", session)
+
+    assert response.job_id == "status-main"
+    assert response.status == "running"
+    assert response.progress == 25
+    assert response.current_step == "history"
+    assert response.has_accessible_branches is True
+    assert response.selected_branch_ready is False
+    assert response.indexing_status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_retry_ignores_multiple_queued_nonselected_branch_jobs(db_setup, monkeypatch):
+    async with get_session() as session:
+        session.add(Repository(
+            id="retry-repo",
+            url="https://example.com/retry.git",
+            provider=RepoProvider.GITHUB,
+            full_name="example/retry",
+            selected_branch="main",
+            default_branch="main",
+        ))
+        session.add_all([
+            AnalysisJob(
+                id="retry-feature-one",
+                repository_id="retry-repo",
+                job_type=JobType.INCREMENTAL_INDEX,
+                status=JobStatus.QUEUED,
+                payload={"branch_name": "feature-one"},
+            ),
+            AnalysisJob(
+                id="retry-feature-two",
+                repository_id="retry-repo",
+                job_type=JobType.INCREMENTAL_INDEX,
+                status=JobStatus.QUEUED,
+                payload={"branch_name": "feature-two"},
+            ),
+        ])
+        await session.commit()
+
+    enqueue = AsyncMock(return_value="retry-initial")
+    monkeypatch.setattr(
+        "prism.api.routes.repositories.create_and_enqueue_job",
+        enqueue,
+    )
+    from prism.api.routes.repositories import retry_ingestion
+
+    async with get_session() as session:
+        response = await retry_ingestion("retry-repo", session)
+
+    assert response == {"scheduled": True, "job_id": "retry-initial"}
+    enqueue.assert_awaited_once_with(
+        repository_id="retry-repo",
+        job_type=JobType.INITIAL_INGESTION,
     )
 
 

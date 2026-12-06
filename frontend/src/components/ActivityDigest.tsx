@@ -36,10 +36,12 @@ function DigestHeading({ children }: { children: React.ReactNode }) {
 export function ActivityDigest({
   repoId,
   branch,
+  detectedCommitCount,
   className,
 }: {
   repoId: string;
   branch?: string;
+  detectedCommitCount?: number;
   className?: string;
 }) {
   const scopeKey = JSON.stringify([repoId, branch]);
@@ -149,7 +151,9 @@ export function ActivityDigest({
             </CardTitle>
             <p className="mt-1 text-xs text-prism-text-muted">
               {digest.commit_count === 0
-                ? "No commits recorded yet"
+                ? detectedCommitCount
+                  ? `${detectedCommitCount.toLocaleString()} commits detected; history details are not recorded yet`
+                  : "No commits recorded yet"
                 : `Latest ${digest.commit_count} recorded change${
                     digest.commit_count === 1 ? "" : "s"
                   } · ${digest.author_count} author${digest.author_count === 1 ? "" : "s"}`}

@@ -29,7 +29,7 @@ logger = get_logger("prism.workspaces")
 class WorkspaceConfig:
     """Configuration for workspace management."""
     
-    base_dir: Path = Path("/tmp/prism-jobs")
+    base_dir: Path = Path("./data/workspaces")
     max_workspace_size_bytes: int = 5 * 1024 * 1024 * 1024  # 5GB
     idle_timeout_seconds: int = 3600  # 1 hour
     cleanup_interval_seconds: int = 300  # 5 minutes
@@ -73,11 +73,9 @@ class WorkspaceManager:
             ValueError if job_id already exists
         """
         if job_id in self._workspaces:
-            # Allow re-creating workspace if it's in a failed state, but warn about duplicates
             existing = self._workspaces[job_id]
             if existing["status"].status != "failed":
-                logger.warning("workspace_already_exists_skipping", job_id=job_id, status=existing["status"].status)
-                return existing["status"]  # Return existing workspace status instead of failing
+                raise ValueError(f"Workspace already exists for job {job_id}")
         
         workspace_path = self.config.base_dir / f"{job_id}-{repository_id}"
         
@@ -87,8 +85,7 @@ class WorkspaceManager:
                 logger.info("workspace_cleanup_on_create_orphaned", job_id=job_id, path=workspace_path)
                 await self._delete_workspace(workspace_path)
             else:
-                # Already tracked, just return it
-                return self._workspaces[job_id]["status"]
+                raise ValueError(f"Workspace already exists for job {job_id}")
         
         try:
             workspace_path.mkdir(parents=True, exist_ok=True)
@@ -345,3 +342,154 @@ def get_workspace_manager(config: WorkspaceConfig | None = None) -> WorkspaceMan
     if _workspace_manager is None:
         _workspace_manager = WorkspaceManager(config)
     return _workspace_manager
+
+
+_SAFE_SEGMENT_RE = None
+
+
+def _validate_segment(value: str, label: str) -> str:
+    import re
+
+    global _SAFE_SEGMENT_RE
+    if _SAFE_SEGMENT_RE is None:
+        _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+    if not value or value in (".", "..") or not _SAFE_SEGMENT_RE.fullmatch(value):
+        raise ValueError(f"Unsafe workspace {label}: {value!r}")
+    return value
+
+
+def directory_size_bytes(root: Path) -> int:
+    """Measure regular files inside ``root`` without following symlinks."""
+    import os
+
+    if not root.exists():
+        return 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not (base / d).is_symlink()]
+        for filename in filenames:
+            target = base / filename
+            try:
+                if target.is_symlink():
+                    continue
+                stat = target.lstat()
+            except OSError:
+                continue
+            if target.is_file():
+                total += stat.st_size
+    return total
+
+
+@dataclass(frozen=True)
+class WorkspaceCleanupReport:
+    removed_paths: list[str]
+    skipped_active: list[str]
+    freed_bytes: int
+
+
+class EphemeralWorkspaceManager:
+    """Job-scoped temporary directory helper with quota, cleanup, and stale sweep."""
+
+    def __init__(self, base_dir: Path | str | None = None) -> None:
+        from prism.config import get_settings
+
+        settings = get_settings()
+        self.base_dir = Path(base_dir or getattr(settings, "workspace_dir", "./data/workspaces")).resolve()
+        self.max_disk_bytes = getattr(settings, "workspace_max_disk_mb", 2048) * 1024 * 1024
+        self.ttl_seconds = getattr(settings, "workspace_ttl_seconds", 3600)
+
+    def workspace_path(self, repo_id: str, job_id: str) -> Path:
+        safe_repo = _validate_segment(repo_id, "repository id")
+        safe_job = _validate_segment(job_id, "job id")
+        candidate = (self.base_dir / safe_repo / safe_job).resolve()
+        if self.base_dir not in candidate.parents:
+            raise ValueError("Workspace path escapes workspace root")
+        return candidate
+
+    def create(self, repo_id: str, job_id: str) -> Path:
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        used = directory_size_bytes(self.base_dir)
+        if used >= self.max_disk_bytes:
+            raise RuntimeError(f"Workspace storage limit exceeded ({used} >= {self.max_disk_bytes})")
+        path = self.workspace_path(repo_id, job_id)
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=False)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def cleanup_job(self, repo_id: str, job_id: str) -> int:
+        path = self.workspace_path(repo_id, job_id)
+        if not path.exists():
+            return 0
+        freed = directory_size_bytes(path)
+        shutil.rmtree(path, ignore_errors=True)
+        try:
+            if path.parent.exists() and not any(path.parent.iterdir()):
+                path.parent.rmdir()
+        except OSError:
+            pass
+        return freed
+
+    def cleanup_repository(self, repo_id: str) -> int:
+        safe_repo = _validate_segment(repo_id, "repository id")
+        repo_root = (self.base_dir / safe_repo).resolve()
+        if not repo_root.exists():
+            return 0
+        if self.base_dir not in repo_root.parents:
+            raise ValueError("Repository workspace path escapes workspace root")
+        freed = directory_size_bytes(repo_root)
+        shutil.rmtree(repo_root, ignore_errors=True)
+        return freed
+
+    def cleanup_stale(
+        self,
+        *,
+        active_job_ids: set[str] | None = None,
+        max_age_seconds: int | None = None,
+    ) -> WorkspaceCleanupReport:
+        import time
+
+        active = set(active_job_ids or ())
+        cutoff = time.time() - (self.ttl_seconds if max_age_seconds is None else max_age_seconds)
+        removed: list[str] = []
+        skipped: list[str] = []
+        freed = 0
+
+        if not self.base_dir.exists():
+            return WorkspaceCleanupReport(removed_paths=[], skipped_active=[], freed_bytes=0)
+
+        for repo_dir in list(self.base_dir.iterdir()):
+            if repo_dir.is_symlink() or not repo_dir.is_dir():
+                continue
+            for job_dir in list(repo_dir.iterdir()):
+                if job_dir.is_symlink() or not job_dir.is_dir():
+                    continue
+                if job_dir.name in active:
+                    skipped.append(str(job_dir))
+                    continue
+                try:
+                    mtime = job_dir.lstat().st_mtime
+                except OSError:
+                    continue
+                if mtime <= cutoff:
+                    size = directory_size_bytes(job_dir)
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                    removed.append(str(job_dir))
+                    freed += size
+            try:
+                if not any(repo_dir.iterdir()):
+                    repo_dir.rmdir()
+            except OSError:
+                pass
+
+        return WorkspaceCleanupReport(removed_paths=removed, skipped_active=skipped, freed_bytes=freed)
+
+    def clear_all(self) -> int:
+        if not self.base_dir.exists():
+            return 0
+        freed = directory_size_bytes(self.base_dir)
+        shutil.rmtree(self.base_dir, ignore_errors=True)
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        return freed
+

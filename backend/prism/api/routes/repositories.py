@@ -6,14 +6,18 @@ Endpoints for connecting, ingesting, and querying repository intelligence.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from datetime import datetime, timezone
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, func, select
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prism.config import get_settings
 from prism.core.branch_context import resolve_branch
 from prism.core.explanation import deterministic_detail
 from prism.core.explainer import (
@@ -23,22 +27,36 @@ from prism.core.explainer import (
     touches_security,
 )
 from prism.core.git_mirror import GitMirror, safe_repo_url
-from prism.core.indexer import CodeIndexer, detect_language
+from prism.core.indexer import CODE_LANGUAGES, CodeIndexer, detect_language
 from prism.core.security import validate_repo_url
+from prism.core.workspaces import EphemeralWorkspaceManager, directory_size_bytes
 from prism.database import get_db
 from prism.logging_config import get_logger
 from prism.models import (
     AnalysisJob,
+    AuditEvent,
     Branch,
+    BranchImpact,
     Commit,
+    CommitFileChange,
+    CommitSecurityReview,
+    EvidenceRef,
+    ExplanationVersion,
     FileEntry,
+    Finding,
     IndexStatus,
     IndexVersion,
     JobStatus,
     JobType,
+    Policy,
+    PullRequest,
     Relationship,
     Repository,
+    ReviewReport,
+    ScannerResult,
     Symbol,
+    UnusedAnalysis,
+    WebhookEvent,
     branch_commits,
 )
 from prism.schemas import (
@@ -46,6 +64,7 @@ from prism.schemas import (
     CommitResponse,
     GraphEdge,
     GraphNode,
+    IngestionStageStatus,
     IngestionStatusResponse,
     IndexVersionResponse,
     LanguageStat,
@@ -57,7 +76,7 @@ from prism.schemas import (
     RepositoryStorageResponse,
     ReviewRequest,
 )
-from prism.worker.tasks import create_and_enqueue_job, get_job_queue
+from prism.worker.tasks import cancel_repository_jobs, create_and_enqueue_job, get_job_queue
 
 logger = get_logger("prism.api.repositories")
 router = APIRouter(prefix="/api/repositories", tags=["repositories"])
@@ -430,64 +449,292 @@ async def list_repositories(db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.delete("/{repo_id}", status_code=200)
-async def delete_repository(repo_id: str, db: AsyncSession = Depends(get_db)):
-    """Delete a repository and all associated data (mirror, indexes, commits)."""
-    repo = (
-        await db.execute(select(Repository).where(Repository.id == repo_id))
-    ).scalar_one_or_none()
-    
-    if not repo:
-        raise HTTPException(status_code=404, detail="Repository not found")
-    
-    # Mark as inactive instead of deleting (soft delete for data integrity)
-    repo.is_active = False
+class ClearAllRequest(BaseModel):
+    confirm: str = ""
+
+
+def _repo_disk_usage(repo: Repository) -> dict[str, int]:
+    """Measure mirror and workspace bytes on disk for one repository."""
+    mirror_path = Path(repo.mirror_path) if repo.mirror_path else (get_settings().git_mirror_path / repo.id)
+    mirror_bytes = directory_size_bytes(mirror_path) if mirror_path.exists() else int(repo.mirror_size_bytes or 0)
+    workspace_mgr = EphemeralWorkspaceManager()
+    try:
+        ws_root = (workspace_mgr.base_dir / repo.id).resolve()
+        ws_bytes = directory_size_bytes(ws_root) if ws_root.exists() else 0
+    except Exception:
+        ws_bytes = 0
+    return {"mirror_bytes": mirror_bytes, "workspace_bytes": ws_bytes}
+
+
+async def _delete_repositories_tx(db: AsyncSession, repo_ids: list[str]) -> dict[str, int]:
+    """Delete repositories and every repository-scoped child record in safe FK order."""
+    if not repo_ids:
+        return {"repositories": 0, "index_versions": 0, "commits": 0, "branches": 0}
+
+    iv_count = (
+        await db.execute(select(func.count(IndexVersion.id)).where(IndexVersion.repository_id.in_(repo_ids)))
+    ).scalar() or 0
+    commit_count = (
+        await db.execute(select(func.count(Commit.id)).where(Commit.repository_id.in_(repo_ids)))
+    ).scalar() or 0
+    branch_count = (
+        await db.execute(select(func.count(Branch.id)).where(Branch.repository_id.in_(repo_ids)))
+    ).scalar() or 0
+
+    report_ids = list((
+        await db.execute(select(ReviewReport.id).where(ReviewReport.repository_id.in_(repo_ids)))
+    ).scalars())
+    commit_review_ids = list((
+        await db.execute(select(CommitSecurityReview.id).where(CommitSecurityReview.repository_id.in_(repo_ids)))
+    ).scalars())
+    branch_ids = list((
+        await db.execute(select(Branch.id).where(Branch.repository_id.in_(repo_ids)))
+    ).scalars())
+
+    if report_ids or commit_review_ids:
+        clauses = []
+        if report_ids:
+            clauses.append(EvidenceRef.review_report_id.in_(report_ids))
+        if commit_review_ids:
+            clauses.append(EvidenceRef.commit_review_id.in_(commit_review_ids))
+        await db.execute(delete(EvidenceRef).where(or_(*clauses)))
+
+        f_clauses = []
+        if report_ids:
+            f_clauses.append(Finding.review_report_id.in_(report_ids))
+        if commit_review_ids:
+            f_clauses.append(Finding.commit_review_id.in_(commit_review_ids))
+        await db.execute(delete(Finding).where(or_(*f_clauses)))
+
+    await db.execute(delete(ReviewReport).where(ReviewReport.repository_id.in_(repo_ids)))
+    await db.execute(delete(CommitSecurityReview).where(CommitSecurityReview.repository_id.in_(repo_ids)))
+    await db.execute(delete(ScannerResult).where(ScannerResult.repository_id.in_(repo_ids)))
+    await db.execute(delete(PullRequest).where(PullRequest.repository_id.in_(repo_ids)))
+
+    iv_ids = list((
+        await db.execute(select(IndexVersion.id).where(IndexVersion.repository_id.in_(repo_ids)))
+    ).scalars())
+    if iv_ids:
+        await db.execute(delete(Relationship).where(Relationship.index_version_id.in_(iv_ids)))
+        await db.execute(delete(Symbol).where(Symbol.index_version_id.in_(iv_ids)))
+        await db.execute(delete(FileEntry).where(FileEntry.index_version_id.in_(iv_ids)))
+        await db.execute(
+            update(IndexVersion)
+            .where(IndexVersion.id.in_(iv_ids))
+            .values(parent_index_version_id=None)
+        )
+        await db.execute(delete(IndexVersion).where(IndexVersion.id.in_(iv_ids)))
+
+    await db.execute(delete(CommitFileChange).where(CommitFileChange.repository_id.in_(repo_ids)))
+    await db.execute(delete(BranchImpact).where(BranchImpact.repository_id.in_(repo_ids)))
+    await db.execute(delete(UnusedAnalysis).where(UnusedAnalysis.repository_id.in_(repo_ids)))
+    await db.execute(
+        update(ExplanationVersion)
+        .where(ExplanationVersion.repository_id.in_(repo_ids))
+        .values(supersedes_id=None)
+    )
+    await db.execute(delete(ExplanationVersion).where(ExplanationVersion.repository_id.in_(repo_ids)))
+
+    if branch_ids:
+        await db.execute(delete(branch_commits).where(branch_commits.c.branch_id.in_(branch_ids)))
+    await db.execute(delete(Branch).where(Branch.repository_id.in_(repo_ids)))
+    await db.execute(delete(Commit).where(Commit.repository_id.in_(repo_ids)))
+    await db.execute(delete(WebhookEvent).where(WebhookEvent.repository_id.in_(repo_ids)))
+    await db.execute(delete(AuditEvent).where(AuditEvent.repository_id.in_(repo_ids)))
+    await db.execute(delete(AnalysisJob).where(AnalysisJob.repository_id.in_(repo_ids)))
+    # Preserve global policies (repository_id IS NULL); remove only repository-scoped policies.
+    await db.execute(delete(Policy).where(Policy.repository_id.in_(repo_ids)))
+    await db.execute(delete(Repository).where(Repository.id.in_(repo_ids)))
     await db.commit()
-    
-    # Clean up mirror directory in background
-    import shutil
-    from pathlib import Path
-    if repo.mirror_path and Path(repo.mirror_path).exists():
-        try:
-            shutil.rmtree(repo.mirror_path)
-            logger.info("mirror_cleaned", repo_id=repo_id, mirror_path=repo.mirror_path)
-        except Exception as e:
-            logger.warning("mirror_cleanup_failed", repo_id=repo_id, error=str(e))
-    
-    return {"deleted": True, "repository_id": repo_id}
+
+    return {
+        "repositories": len(repo_ids),
+        "index_versions": int(iv_count),
+        "commits": int(commit_count),
+        "branches": int(branch_count),
+    }
+
+
+def _cleanup_repo_files(repos: list[Repository]) -> dict[str, int]:
+    """Remove persistent Git mirrors and ephemeral job workspaces for deleted repositories."""
+    freed_mirror_bytes = 0
+    freed_workspace_bytes = 0
+    workspace_mgr = EphemeralWorkspaceManager()
+    for repo in repos:
+        mirror = GitMirror(repo.id, repo.url, Path(repo.mirror_path) if repo.mirror_path else None)
+        if mirror.mirror_dir.exists():
+            freed_mirror_bytes += directory_size_bytes(mirror.mirror_dir)
+            mirror.cleanup()
+        freed_workspace_bytes += workspace_mgr.cleanup_repository(repo.id)
+    return {
+        "freed_mirror_bytes": freed_mirror_bytes,
+        "freed_workspace_bytes": freed_workspace_bytes,
+        "freed_bytes": freed_mirror_bytes + freed_workspace_bytes,
+    }
+
+
+@router.get("/storage-summary")
+async def get_repositories_storage_summary(db: AsyncSession = Depends(get_db)):
+    """Report real per-repository and aggregate disk/snapshot storage metrics."""
+    repos = (
+        await db.execute(select(Repository).order_by(Repository.created_at.desc()))
+    ).scalars().all()
+    iv_counts = dict(
+        (
+            await db.execute(
+                select(IndexVersion.repository_id, func.count(IndexVersion.id)).group_by(IndexVersion.repository_id)
+            )
+        ).all()
+    )
+    active_job_counts = dict(
+        (
+            await db.execute(
+                select(AnalysisJob.repository_id, func.count(AnalysisJob.id))
+                .where(AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]))
+                .group_by(AnalysisJob.repository_id)
+            )
+        ).all()
+    )
+
+    items = []
+    total_mirror_bytes = 0
+    total_workspace_bytes = 0
+    total_snapshots = 0
+    for repo in repos:
+        usage = await asyncio.to_thread(_repo_disk_usage, repo)
+        snap_count = int(iv_counts.get(repo.id, 0))
+        total_mirror_bytes += usage["mirror_bytes"]
+        total_workspace_bytes += usage["workspace_bytes"]
+        total_snapshots += snap_count
+        items.append({
+            "repository_id": repo.id,
+            "full_name": repo.full_name,
+            "is_active": repo.is_active,
+            "snapshot_count": snap_count,
+            "active_jobs": int(active_job_counts.get(repo.id, 0)),
+            "mirror_bytes": usage["mirror_bytes"],
+            "workspace_bytes": usage["workspace_bytes"],
+            "total_bytes": usage["mirror_bytes"] + usage["workspace_bytes"],
+        })
+
+    return {
+        "repository_count": len(repos),
+        "total_snapshots": total_snapshots,
+        "total_mirror_bytes": total_mirror_bytes,
+        "total_workspace_bytes": total_workspace_bytes,
+        "total_bytes": total_mirror_bytes + total_workspace_bytes,
+        "repositories": items,
+    }
+
+
+@router.post("/clear", status_code=200)
+async def clear_all_repositories(
+    body: ClearAllRequest = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Destructively purge ALL repositories, jobs, snapshots, mirrors, and workspaces after explicit confirmation."""
+    if body.confirm != "CLEAR_ALL_REPOSITORIES":
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation token 'CLEAR_ALL_REPOSITORIES' is required.",
+        )
+
+    repos = list((await db.execute(select(Repository))).scalars())
+    repo_ids = [r.id for r in repos]
+    cancelled_jobs = await cancel_repository_jobs(None, reason="Cleared all repositories")
+    db_counts = await _delete_repositories_tx(db, repo_ids)
+    disk_counts = await asyncio.to_thread(_cleanup_repo_files, repos)
+    EphemeralWorkspaceManager().clear_all()
+
+    remaining_repos = (await db.execute(select(func.count(Repository.id)))).scalar() or 0
+    remaining_jobs = (await db.execute(select(func.count(AnalysisJob.id)))).scalar() or 0
+    logger.info(
+        "all_repositories_cleared",
+        **db_counts,
+        cancelled_jobs=cancelled_jobs,
+        **disk_counts,
+        verified_clean=(remaining_repos == 0 and remaining_jobs == 0),
+    )
+    return {
+        "cleared": True,
+        "deleted": db_counts["repositories"],
+        "deleted_repository_ids": repo_ids,
+        "cancelled_jobs": cancelled_jobs,
+        **db_counts,
+        **disk_counts,
+        "verified_clean": remaining_repos == 0 and remaining_jobs == 0,
+        "message": f"Cleared {db_counts['repositories']} repository(ies) and reclaimed {disk_counts['freed_bytes']} bytes.",
+    }
 
 
 @router.delete("", status_code=200)
-async def delete_all_repositories(db: AsyncSession = Depends(get_db)):
-    """Delete all repositories and their associated data."""
-    # Get all active repositories
-    result = await db.execute(
-        select(Repository).where(Repository.is_active == True)
+async def delete_all_repositories(
+    confirm: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Purge all repositories, cancelling active jobs and deleting DB rows, mirrors, and workspaces."""
+    if confirm is not None and confirm != "CLEAR_ALL_REPOSITORIES":
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid confirmation token for clearing all repositories.",
+        )
+    repos = list((await db.execute(select(Repository))).scalars())
+    repo_ids = [r.id for r in repos]
+    cancelled_jobs = await cancel_repository_jobs(None, reason="Cleared all repositories")
+    db_counts = await _delete_repositories_tx(db, repo_ids)
+    disk_counts = await asyncio.to_thread(_cleanup_repo_files, repos)
+    EphemeralWorkspaceManager().clear_all()
+
+    remaining_repos = (await db.execute(select(func.count(Repository.id)))).scalar() or 0
+    logger.info(
+        "all_repositories_deleted",
+        **db_counts,
+        cancelled_jobs=cancelled_jobs,
+        **disk_counts,
     )
-    repos = result.scalars().all()
-    
-    deleted_count = 0
-    
-    # Mark all as inactive
-    for repo in repos:
-        repo.is_active = False
-        
-        # Clean up mirror directory
-        import shutil
-        from pathlib import Path
-        if repo.mirror_path and Path(repo.mirror_path).exists():
-            try:
-                shutil.rmtree(repo.mirror_path)
-                logger.info("mirror_cleaned", repo_id=repo.id, mirror_path=repo.mirror_path)
-            except Exception as e:
-                logger.warning("mirror_cleanup_failed", repo_id=repo.id, error=str(e))
-        
-        deleted_count += 1
-    
-    await db.commit()
-    logger.info("all_repositories_deleted", count=deleted_count)
-    
-    return {"deleted": deleted_count, "message": f"Deleted {deleted_count} repositories"}
+    return {
+        "deleted": db_counts["repositories"],
+        "deleted_repository_ids": repo_ids,
+        "cancelled_jobs": cancelled_jobs,
+        **db_counts,
+        **disk_counts,
+        "verified_clean": remaining_repos == 0,
+        "message": f"Deleted {db_counts['repositories']} repositories",
+    }
+
+
+@router.delete("/{repo_id}", status_code=200)
+async def delete_repository(repo_id: str, db: AsyncSession = Depends(get_db)):
+    """Delete a repository, cancelling active jobs and removing all DB rows, mirror, and temp workspaces."""
+    repo = (
+        await db.execute(select(Repository).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    cancelled_jobs = await cancel_repository_jobs(repo_id, reason="Repository deleted")
+    db_counts = await _delete_repositories_tx(db, [repo_id])
+    disk_counts = await asyncio.to_thread(_cleanup_repo_files, [repo])
+
+    orphan_jobs = (
+        await db.execute(select(func.count(AnalysisJob.id)).where(AnalysisJob.repository_id == repo_id))
+    ).scalar() or 0
+    logger.info(
+        "repository_deleted",
+        repo_id=repo_id,
+        cancelled_jobs=cancelled_jobs,
+        **disk_counts,
+        verified_clean=(orphan_jobs == 0),
+    )
+    return {
+        "deleted": True,
+        "repository_id": repo_id,
+        "cancelled_jobs": cancelled_jobs,
+        **db_counts,
+        **disk_counts,
+        "verified_clean": orphan_jobs == 0,
+    }
 
 
 # ── Get repository ──────────────────────────────────────────
@@ -636,6 +883,8 @@ async def get_repository_overview(
         selected_branch=selected_branch.name,
         branch_head_commit_sha=selected_branch.head_commit_sha,
         analysis_current=analysis_current,
+        sync_state=getattr(repo, "sync_state", None),
+        sync_error=getattr(repo, "sync_error", None),
         storage=_storage_fields(repo, selected_branch, snapshot_sha, index_version),
         languages=lang_stats,
         total_files=total_files,
@@ -670,52 +919,15 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
 
     Only ingestion jobs count here. A queued plain-English pass must not make
     the onboarding screen report "queued" after the repository is already
-    indexed and ready.
-    
-    The response distinguishes between:
-    - status: Job execution status (queued/running/completed/failed)
-    - indexing_status: Actual indexing outcome (complete/partial/failed/pending)
-    
-    "complete" means: at least some symbols extracted AND accessible branches found
-    "partial" means: symbols extracted OR files indexed, BUT missing coverage (e.g., no branches, unsupported languages)
-    "failed" means: job failed OR zero symbols AND zero branches
+    indexed and ready. Branch discovery alone does not mean the selected
+    branch has been analyzed.
     """
-    job_result = await db.execute(
-        select(AnalysisJob)
-        .where(
-            AnalysisJob.repository_id == repo_id,
-            AnalysisJob.job_type.in_(INGESTION_JOB_TYPES),
-        )
-        .order_by(AnalysisJob.created_at.desc())
-        .limit(1)
-    )
-    job = job_result.scalar_one_or_none()
+    repo = (
+        await db.execute(select(Repository).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found.")
 
-    # Get latest index version
-    iv_result = await db.execute(
-        select(IndexVersion)
-        .where(IndexVersion.repository_id == repo_id)
-        .order_by(IndexVersion.created_at.desc())
-        .limit(1)
-    )
-    index_version = iv_result.scalar_one_or_none()
-
-    if not job and not index_version:
-        raise HTTPException(status_code=404, detail="No ingestion job found for this repository.")
-
-    status = job.status.value if job else (index_version.status.value if index_version else "unknown")
-    stage = (
-        str(job.result_data.get("stage"))
-        if job and isinstance(job.result_data, dict) and job.result_data.get("stage")
-        else None
-    )
-    
-    # Compute actual indexing state
-    has_symbols = bool(index_version and (index_version.symbols_indexed or 0) > 0)
-    files_indexed = index_version.files_indexed if index_version else 0
-    unsupported_languages = index_version.languages or {} if index_version else {}
-    
-    # Count accessible branches and get failed branch details for diagnostics
     branches_result = await db.execute(
         select(Branch).where(
             Branch.repository_id == repo_id,
@@ -723,72 +935,149 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
         )
     )
     all_branches = branches_result.scalars().all()
-    
-    branches_accessible = sum(1 for b in all_branches if b.is_accessible)
+    branches_accessible = sum(1 for branch in all_branches if branch.is_accessible)
     branches_discovered = len(all_branches)
-    
-    # Get details on failed branches for diagnostics
-    failed_branches = [
-        {"name": b.name, "error": b.analysis_error, "status": b.sync_status.value}
-        for b in all_branches
-        if b.sync_status.value in ("failed", "pending") and b.analysis_error
-    ]
-    
-    # Determine indexing_status and summary
-    indexing_status = "pending"
+    selected_branch_name = repo.selected_branch or repo.default_branch
+    selected_branch = next(
+        (branch for branch in all_branches if branch.name == selected_branch_name),
+        None,
+    )
+    selected_branch_ready = bool(
+        selected_branch
+        and selected_branch.is_accessible
+        and selected_branch.head_commit_sha
+        and selected_branch.analyzed_commit_sha == selected_branch.head_commit_sha
+        and selected_branch.sync_status.value == "synced"
+    )
+
+    selected_branch_job = and_(
+        AnalysisJob.job_type == JobType.INCREMENTAL_INDEX,
+        AnalysisJob.payload["branch_name"].as_string() == selected_branch_name,
+    )
+    initial_job = AnalysisJob.job_type == JobType.INITIAL_INGESTION
+    job_priority = case(
+        (
+            and_(
+                selected_branch_job,
+                AnalysisJob.status == JobStatus.RUNNING,
+            ),
+            0,
+        ),
+        (
+            and_(initial_job, AnalysisJob.status == JobStatus.RUNNING),
+            1,
+        ),
+        (
+            and_(initial_job, AnalysisJob.status == JobStatus.QUEUED),
+            2,
+        ),
+        (
+            and_(
+                selected_branch_job,
+                AnalysisJob.status == JobStatus.QUEUED,
+            ),
+            3,
+        ),
+        (initial_job, 4),
+        (selected_branch_job, 5),
+        else_=6,
+    )
+    job_result = await db.execute(
+        select(AnalysisJob)
+        .where(
+            AnalysisJob.repository_id == repo_id,
+            AnalysisJob.job_type.in_(INGESTION_JOB_TYPES),
+        )
+        .order_by(job_priority, AnalysisJob.created_at.desc())
+        .limit(1)
+    )
+    job = job_result.scalar_one_or_none()
+
+    iv_query = select(IndexVersion).where(IndexVersion.repository_id == repo_id)
+    if selected_branch and selected_branch.head_commit_sha:
+        iv_query = iv_query.where(IndexVersion.commit_sha == selected_branch.head_commit_sha)
+    iv_result = await db.execute(iv_query.order_by(IndexVersion.created_at.desc()).limit(1))
+    index_version = iv_result.scalar_one_or_none()
+
+    if not job and not index_version:
+        raise HTTPException(status_code=404, detail="No ingestion job found for this repository.")
+
+    result_data = job.result_data if (job and isinstance(job.result_data, dict)) else {}
+    status = job.status.value if job else (index_version.status.value if index_version else "unknown")
+    stage = str(result_data.get("stage")) if result_data.get("stage") else None
+
+    manifest = (index_version.context_manifest or {}) if index_version else {}
+    has_symbols = bool(index_version and (index_version.symbols_indexed or 0) > 0)
+    files_indexed = index_version.files_indexed if index_version else 0
+    relationships_indexed = index_version.relationships_indexed if index_version else 0
+    languages_detected = dict(index_version.languages or {}) if index_version else {}
+    unsupported_languages = dict(manifest.get("unsupported_languages") or {}) if isinstance(manifest, dict) else {}
+    has_code_files = any(lang in CODE_LANGUAGES for lang in languages_detected)
+
+    indexing_status: Literal["complete", "partial", "failed", "pending"] = "pending"
     indexing_summary = ""
-    
-    if job and job.status == JobStatus.FAILED:
+
+    if selected_branch_ready:
+        if unsupported_languages or (index_version and index_version.errors):
+            indexing_status = "partial"
+            indexing_summary = (
+                f"Selected branch indexed {files_indexed} file(s), {index_version.symbols_indexed} symbol(s), "
+                "with parser or coverage gaps."
+            )
+        elif has_symbols or not has_code_files:
+            indexing_status = "complete"
+            indexing_summary = (
+                f"Selected branch ready: {index_version.symbols_indexed} symbols extracted "
+                f"from {files_indexed} files"
+            )
+        else:
+            indexing_status = "partial"
+            indexing_summary = (
+                "The selected branch is ready, but 0 symbols were extracted from detected source files."
+            )
+    elif job and job.status == JobStatus.FAILED:
         indexing_status = "failed"
         indexing_summary = f"Ingestion failed: {job.error_message or 'Unknown error'}"
     elif index_version and index_version.status == IndexStatus.FAILED:
         indexing_status = "failed"
         errors = index_version.errors or []
-        if errors:
-            indexing_summary = f"Indexing failed: {errors[0]}"
+        indexing_summary = f"Indexing failed: {errors[0]}" if errors else "Indexing failed without details"
+    elif job and job.status == JobStatus.CANCELLED:
+        indexing_status = "failed"
+        indexing_summary = job.error_message or "Ingestion was cancelled."
+    elif job and job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
+        indexing_status = "pending"
+        if job.status == JobStatus.QUEUED:
+            indexing_summary = (
+                f"Retrying ingestion (attempt {job.attempt}/{job.max_attempts})."
+                if (job.attempt or 0) > 0
+                else "Waiting for a worker to analyze the selected branch."
+            )
+        elif stage == "cloning":
+            indexing_summary = "Cloning or refreshing persistent Git mirror."
+        elif stage == "discovering":
+            indexing_summary = "Analyzing repository structure and branch layout."
+        elif stage == "history":
+            indexing_summary = "Recording branch commit history."
+        elif stage == "finishing":
+            indexing_summary = "Synthesizing repository overview."
         else:
-            indexing_summary = "Indexing failed without details"
-    elif has_symbols and branches_accessible > 0:
-        indexing_status = "complete"
-        indexing_summary = f"Complete: {index_version.symbols_indexed} symbols extracted from {files_indexed} files across {branches_accessible} branch(es)"
-    elif files_indexed > 0 or has_symbols or branches_discovered > 0:
-        # Partial success: some work done but missing coverage
-        indexing_status = "partial"
-        issues = []
-        if not has_symbols and files_indexed > 0:
-            if unsupported_languages:
-                lang_str = ", ".join(f"{lang}({count})" for lang, count in list(unsupported_languages.items())[:3])
-                issues.append(f"No symbols extracted (unsupported languages: {lang_str})")
-            else:
-                issues.append("No symbols extracted")
-        
-        # Report branch status but don't block dashboard - it can load in degraded mode
-        if branches_discovered == 0:
-            issues.append("No branches discovered")
-        elif branches_accessible == 0 and branches_discovered > 0:
-            # Include specific error details for failed branches
-            if failed_branches:
-                failed_names = ", ".join(b["name"][:20] for b in failed_branches[:3])
-                if len(failed_branches) > 3:
-                    failed_names += f" (+{len(failed_branches)-3} more)"
-                issues.append(f"Branches detected but analysis in progress: {failed_names}")
-            else:
-                issues.append(f"All {branches_discovered} branch(es) analysis in progress")
-        
-        indexing_summary = "; ".join(issues) if issues else "Partial indexing complete"
-        
-        # If we have files indexed OR branches discovered, mark as "complete" so dashboard button appears
-        # The dashboard will load in degraded mode but still be usable
-        if files_indexed > 0 or branches_discovered > 0:
-            indexing_status = "complete"
+            indexing_summary = "Indexing files, symbols, and relationships."
     else:
         indexing_status = "pending"
-        indexing_summary = "Waiting for indexing to start"
-    
+        if selected_branch:
+            indexing_summary = "The selected branch is available, but its analysis has not finished."
+        elif branches_discovered:
+            indexing_summary = "Branches were discovered; waiting for selected-branch analysis."
+        else:
+            indexing_summary = "Waiting for branch discovery and indexing to start."
+
     if status == JobStatus.QUEUED.value:
         current_step = None
-    elif status == JobStatus.COMPLETED.value:
+    elif selected_branch_ready:
         current_step = "completed"
+    elif status == JobStatus.COMPLETED.value:
+        current_step = None
     elif stage:
         current_step = stage
     elif index_version and index_version.status == IndexStatus.IN_PROGRESS:
@@ -798,25 +1087,72 @@ async def get_ingestion_status(repo_id: str, db: AsyncSession = Depends(get_db))
     else:
         current_step = None
 
+    raw_stages = result_data.get("stages")
+    parsed_stages: list[IngestionStageStatus] = []
+    if isinstance(raw_stages, list):
+        for s in raw_stages:
+            if isinstance(s, dict) and s.get("name"):
+                parsed_stages.append(IngestionStageStatus(
+                    name=str(s["name"]),
+                    key=s.get("key"),
+                    status=s.get("status") or "pending",
+                    detail=s.get("detail") or s.get("operation"),
+                    operation=s.get("operation"),
+                    started_at=s.get("started_at"),
+                    completed_at=s.get("completed_at"),
+                    duration_ms=s.get("duration_ms"),
+                    processed=s.get("processed"),
+                    total=s.get("total"),
+                    error=s.get("error"),
+                    metrics=s.get("metrics") or {},
+                ))
+
+    queue_health = get_job_queue().health_snapshot()
+    overall_status = (
+        "complete" if indexing_status == "complete"
+        else "partially_complete" if indexing_status == "partial"
+        else "failed" if indexing_status == "failed"
+        else "running" if status == JobStatus.RUNNING.value
+        else "pending"
+    )
+
     return IngestionStatusResponse(
         repository_id=repo_id,
         job_id=job.id if job else "",
         job_type=job.job_type.value if job else "initial_ingestion",
         status=status,
-        progress=job.progress if job else (100.0 if index_version and index_version.status == IndexStatus.COMPLETED else 0.0),
-        commit_sha=index_version.commit_sha if index_version else None,
+        overall_status=overall_status,
+        progress=100.0 if selected_branch_ready else (job.progress if job else 0.0),
+        commit_sha=(
+            index_version.commit_sha if index_version else (
+                selected_branch.head_commit_sha if selected_branch else (job.commit_sha if job else None)
+            )
+        ),
         current_step=current_step,
-        languages_detected=index_version.languages if index_version else {},
+        worker_status=str(queue_health["worker_status"]),
+        worker_ready=bool(queue_health["running"]),
+        worker_id=getattr(job, "worker_id", None) if job else None,
+        queue_wait_ms=(result_data.get("metrics") or {}).get("queue_wait_ms") if isinstance(result_data.get("metrics"), dict) else None,
+        retry_count=max(0, int(job.attempt or 1) - 1) if (job and job.attempt) else 0,
+        max_retries=int(job.max_attempts) if job else 3,
+        next_retry_at=job.next_retry_at.isoformat() if (job and getattr(job, "next_retry_at", None)) else None,
+        languages_detected=languages_detected,
         files_indexed=files_indexed,
         symbols_indexed=index_version.symbols_indexed if index_version else 0,
+        relationships_indexed=relationships_indexed,
         unsupported_languages=unsupported_languages,
         branches_discovered=branches_discovered,
         branches_accessible=branches_accessible,
+        stages=parsed_stages,
+        llm_status=dict(result_data.get("llm_status") or {}),
+        metrics=dict(result_data.get("metrics") or {}),
+        repository_overview=result_data.get("repository_overview"),
         errors=index_version.errors if index_version else [],
         warnings=index_version.warnings if index_version else [],
         error_message=job.error_message if job else None,
         has_symbols=bool(has_symbols),
         has_accessible_branches=bool(branches_accessible > 0),
+        selected_branch_ready=selected_branch_ready,
         indexing_status=indexing_status,
         indexing_summary=indexing_summary,
     )
@@ -831,13 +1167,30 @@ async def retry_ingestion(repo_id: str, db: AsyncSession = Depends(get_db)):
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
 
+    selected_branch = repo.selected_branch or repo.default_branch
     active_id = (
         await db.execute(
             select(AnalysisJob.id).where(
                 AnalysisJob.repository_id == repo_id,
-                AnalysisJob.job_type.in_(INGESTION_JOB_TYPES),
                 AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
             )
+            .where(
+                or_(
+                    AnalysisJob.job_type == JobType.INITIAL_INGESTION,
+                    and_(
+                        AnalysisJob.job_type == JobType.INCREMENTAL_INDEX,
+                        AnalysisJob.payload["branch_name"].as_string() == selected_branch,
+                    ),
+                )
+            )
+            .order_by(
+                case(
+                    (AnalysisJob.job_type == JobType.INITIAL_INGESTION, 0),
+                    else_=1,
+                ),
+                AnalysisJob.created_at.desc(),
+            )
+            .limit(1)
         )
     ).scalar_one_or_none()
 

@@ -93,6 +93,12 @@ class RateLimiter:
                 metrics = ProviderMetrics(
                     provider_name=provider_name,
                     metric_date=today,
+                    request_count=0,
+                    token_count_input=0,
+                    token_count_output=0,
+                    estimated_cost_usd=0.0,
+                    error_count=0,
+                    rate_limited_count=0,
                 )
                 session.add(metrics)
             

@@ -29,7 +29,7 @@ export const GraphClusterComponent = memo(function GraphClusterComponent({
       className="relative h-full w-full rounded-2xl border border-dashed"
       style={{
         borderColor: `${data.color}3d`,
-        background: `linear-gradient(160deg, ${data.color}0f, rgba(8,12,17,0.35) 55%)`,
+        background: `linear-gradient(160deg, ${data.color}12, rgba(248,250,252,0.72) 55%)`,
       }}
     >
       <div className="absolute inset-x-0 top-0 flex items-center gap-2 px-3.5 pt-2.5">

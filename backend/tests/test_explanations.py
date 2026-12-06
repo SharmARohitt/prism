@@ -40,7 +40,7 @@ from prism.core.explanation_history import (
     list_explanations,
 )
 from prism.database import get_session
-from prism.llm.provider import LLMResponse, OllamaProvider, StubProvider
+from prism.llm.provider import LLMResponse, OllamaProvider, ProviderSelection, StubProvider
 from prism.models import (
     Branch,
     Commit,
@@ -1383,7 +1383,17 @@ async def test_offline_worker_persists_exact_diff_and_snapshot_evidence(db_setup
         return mirror
 
     async def offline_provider():
-        return StubProvider()
+        provider = StubProvider()
+        return ProviderSelection(
+            provider=provider,
+            requested_provider="stub",
+            requested_model=provider.model_name,
+            actual_provider="stub",
+            actual_model=provider.model_name,
+            llm_available=False,
+            fallback_reason="test_offline",
+            generation_status="deterministic_fallback",
+        )
 
     snapshot = _context().index_evidence
 
@@ -1391,7 +1401,7 @@ async def test_offline_worker_persists_exact_diff_and_snapshot_evidence(db_setup
         return snapshot
 
     monkeypatch.setattr(explain_worker, "GitMirror", build_mirror)
-    monkeypatch.setattr(explain_worker, "get_available_provider", offline_provider)
+    monkeypatch.setattr(explain_worker, "resolve_provider_selection", offline_provider)
     monkeypatch.setattr(explain_worker, "gather_index_evidence", focused_evidence)
 
     async with get_session() as session:

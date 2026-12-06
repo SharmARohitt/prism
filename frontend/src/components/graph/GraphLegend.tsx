@@ -17,7 +17,7 @@ export function GraphLegend() {
         onClick={() => setOpen(true)}
         title="Show legend"
         className="flex h-7 w-7 items-center justify-center rounded-full border backdrop-blur-sm transition-colors hover:border-teal-400/40"
-        style={{ backgroundColor: "rgba(8,12,17,0.92)", borderColor: "#16202a" }}
+        style={{ backgroundColor: "rgba(255,255,255,0.96)", borderColor: "#CBD5E1" }}
       >
         <Info className="h-3.5 w-3.5 text-teal-400" />
       </button>
@@ -28,8 +28,8 @@ export function GraphLegend() {
     <div
       className="rounded-lg border overflow-hidden flex flex-col backdrop-blur-sm"
       style={{
-        backgroundColor: "rgba(8,12,17,0.92)",
-        borderColor: "#16202a",
+      backgroundColor: "rgba(255,255,255,0.97)",
+      borderColor: "#CBD5E1",
         maxHeight: 340,
         width: 176,
         transition: "max-height 0.2s ease",
@@ -38,8 +38,8 @@ export function GraphLegend() {
       {/* Header — click to collapse */}
       <button
         onClick={() => setOpen(false)}
-        className="flex items-center justify-between w-full px-3 py-2 text-xs text-slate-300 hover:text-white transition-colors shrink-0 border-b"
-        style={{ borderColor: "#1a1f28" }}
+        className="flex items-center justify-between w-full px-3 py-2 text-xs text-slate-700 hover:text-slate-900 transition-colors shrink-0 border-b"
+        style={{ borderColor: "#E2E8F0" }}
       >
         <span className="font-semibold flex items-center gap-1.5">
           <Info className="h-3 w-3 text-teal-400" />
@@ -56,10 +56,10 @@ export function GraphLegend() {
         >
           {/* Bubble Sizing Strategy */}
           <div>
-            <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
+            <p className="text-[9px] uppercase tracking-wider text-slate-500 mb-1.5 font-semibold">
               Sizing Strategy
             </p>
-            <p className="text-[10px] leading-relaxed text-slate-400">
+            <p className="text-[10px] leading-relaxed text-slate-600">
               Module size reflects file &amp; symbol volume. File bubble diameter scales with
               √(indexed symbols) + connection count.
             </p>

@@ -275,6 +275,10 @@ class _InvalidNarrativeProvider(LLMProvider):
     def model_name(self):
         return "invalid-narrative-test"
 
+    @property
+    def provider_name(self):
+        return "invalid-narrative-test"
+
     async def is_available(self):
         return True
 
@@ -293,6 +297,10 @@ class _ExtraNarrativeProvider(LLMProvider):
 
     @property
     def model_name(self):
+        return "extra-narrative-test"
+
+    @property
+    def provider_name(self):
         return "extra-narrative-test"
 
     async def is_available(self):
@@ -314,6 +322,10 @@ class _ExtraNarrativeProvider(LLMProvider):
 class _ValidNarrativeProvider(LLMProvider):
     @property
     def model_name(self):
+        return "valid-narrative-test"
+
+    @property
+    def provider_name(self):
         return "valid-narrative-test"
 
     async def is_available(self):

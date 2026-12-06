@@ -144,9 +144,9 @@ export default function RepositoryDashboard() {
       );
     }
     
-    // If we have branches but none selected, pick the first one (even if pending)
+    // If we have branches but none selected, auto-select the first one (don't show error)
     const firstBranch = branches[0];
-    if (firstBranch) {
+    if (firstBranch && !selectedBranch) {
       void selectBranch(firstBranch.name);
       return null; // Will re-render with selected branch
     }
@@ -200,7 +200,11 @@ export default function RepositoryDashboard() {
               {branch?.review_state && <Badge variant="secondary" className="text-[9px]">review: {branch.review_state.replace(/_/g, " ")}</Badge>}
             </div>
             <h2 className="mt-3 max-w-4xl text-[19px] font-medium leading-relaxed text-slate-50 sm:text-[22px]">
-              {latest?.explanation || latest?.message || "No commits have been recorded for this branch yet."}
+              {latest?.explanation || latest?.message || (
+                branch?.commit_count
+                  ? `${branch.commit_count.toLocaleString()} commits detected; branch history is still being recorded.`
+                  : "No commits have been recorded for this branch yet."
+              )}
             </h2>
             {latest && (
               <>
@@ -224,7 +228,12 @@ export default function RepositoryDashboard() {
         </div>
       </section>
 
-      <ActivityDigest key={overview.selected_branch} repoId={repoId} branch={overview.selected_branch} />
+      <ActivityDigest
+        key={overview.selected_branch}
+        repoId={repoId}
+        branch={overview.selected_branch}
+        detectedCommitCount={branch?.commit_count}
+      />
       <PlainEnglishProgress repoId={repoId} onSettled={fetchOverview} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

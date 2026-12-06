@@ -55,9 +55,9 @@ export const FileBubbleNode = memo(function FileBubbleNode({
                 ? "#5eead4"
                 : `${accent}4d`,
           background: selected
-            ? `linear-gradient(135deg, ${accent}28, #0b1017 65%)`
-            : "linear-gradient(135deg, rgba(15,21,29,0.96), rgba(9,13,18,0.96))",
-          boxShadow: selected ? `0 0 0 2px ${accent}33, 0 10px 24px rgba(0,0,0,0.6)` : "0 2px 8px rgba(0,0,0,0.35)",
+            ? `linear-gradient(135deg, ${accent}28, #FFFFFF 65%)`
+            : "linear-gradient(135deg, #FFFFFF, #F8FAFC)",
+          boxShadow: selected ? `0 0 0 2px ${accent}33, 0 10px 24px rgba(15,23,42,0.14)` : "0 2px 8px rgba(15,23,42,0.10)",
         }}
       >
         <Handle type="target" position={Position.Left} style={{ background: accent, width: 5, height: 5, border: "none", opacity: 0.7 }} />
@@ -70,7 +70,7 @@ export const FileBubbleNode = memo(function FileBubbleNode({
           >
             {meta.icon}
           </span>
-          <span className="truncate text-[11px] font-semibold text-slate-100" title={data.qualified_name || data.label}>
+          <span className="truncate text-[11px] font-semibold text-slate-900" title={data.qualified_name || data.label}>
             {data.label}
           </span>
         </div>
@@ -122,15 +122,15 @@ export const FileBubbleNode = memo(function FileBubbleNode({
         borderColor: ringColor,
         borderWidth: selected || data.relationHighlight ? 2 : 1.25,
         background: selected
-          ? `radial-gradient(circle at 32% 28%, ${accent}38, rgba(10,14,20,0.96) 75%)`
-          : `radial-gradient(circle at 32% 28%, ${accent}20, rgba(9,13,18,0.94) 78%)`,
+          ? `radial-gradient(circle at 32% 28%, ${accent}38, #FFFFFF 75%)`
+          : `radial-gradient(circle at 32% 28%, ${accent}20, #FFFFFF 78%)`,
         boxShadow: selected
-          ? `0 0 0 3px ${accent}30, 0 12px 26px rgba(0,0,0,0.65)`
+          ? `0 0 0 3px ${accent}30, 0 12px 26px rgba(15,23,42,0.16)`
           : data.relationHighlight === "incoming"
-            ? "0 0 0 2px rgba(96,165,250,0.28), 0 8px 20px rgba(0,0,0,0.45)"
+            ? "0 0 0 2px rgba(96,165,250,0.28), 0 8px 20px rgba(15,23,42,0.12)"
             : data.relationHighlight === "outgoing"
-              ? "0 0 0 2px rgba(94,234,212,0.28), 0 8px 20px rgba(0,0,0,0.45)"
-              : "0 4px 14px rgba(0,0,0,0.4)",
+              ? "0 0 0 2px rgba(94,234,212,0.28), 0 8px 20px rgba(15,23,42,0.12)"
+              : "0 4px 14px rgba(15,23,42,0.12)",
       }}
     >
       <Handle type="target" position={Position.Left} style={{ background: accent, width: 4, height: 4, border: "none", opacity: 0.7 }} />
@@ -146,7 +146,7 @@ export const FileBubbleNode = memo(function FileBubbleNode({
 
       {/* File name */}
       <span
-        className="mt-0.5 max-w-[90%] truncate text-[10px] font-medium leading-tight text-slate-100"
+        className="mt-0.5 max-w-[90%] truncate text-[10px] font-medium leading-tight text-slate-900"
         title={data.file_path || data.label}
       >
         {data.label}

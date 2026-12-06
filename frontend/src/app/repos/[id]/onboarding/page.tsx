@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -29,16 +29,28 @@ export default function OnboardingPage() {
   const [status, setStatus] = useState<IngestionStatus | null>(null);
   const [polling, setPolling] = useState(true);
   const [retrying, setRetrying] = useState(false);
+  const inFlightRef = useRef(false);
 
   const fetchStatus = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const s = await api.getIngestionStatus(repoId);
       setStatus(s);
-      if (s.status === "completed" || s.status === "failed") {
+      if (
+        s.selected_branch_ready ||
+        s.indexing_status === "complete" ||
+        s.indexing_status === "partial" ||
+        s.indexing_status === "failed" ||
+        s.status === "failed" ||
+        s.status === "cancelled"
+      ) {
         setPolling(false);
       }
     } catch {
-      // Might not be ready yet
+      // Transient backend poll error — keep polling until terminal state
+    } finally {
+      inFlightRef.current = false;
     }
   }, [repoId]);
 
@@ -53,9 +65,13 @@ export default function OnboardingPage() {
     return () => clearInterval(interval);
   }, [polling, fetchStatus]);
 
-  const isComplete = status?.indexing_status === "complete";
-  const isFailed = status?.indexing_status === "failed" || status?.status === "failed";
-  const isPartial = status?.indexing_status === "partial";
+  const isBranchReady = status?.selected_branch_ready === true;
+  const isComplete = isBranchReady && status?.indexing_status === "complete";
+  const isFailed =
+    status?.indexing_status === "failed" ||
+    status?.status === "failed" ||
+    status?.status === "cancelled";
+  const isPartial = isBranchReady && status?.indexing_status === "partial";
   const isRunning = status?.status === "running";
   const pct = Math.round(status?.progress || 0);
   const stageIndex: Record<string, number> = {
@@ -71,16 +87,19 @@ export default function OnboardingPage() {
     ? stageIndex[status.current_step] ?? null
     : null;
 
+  const stageByKey = new Map(
+    (status?.stages ?? []).map((stage) => [stage.key ?? stage.name, stage]),
+  );
   const steps = [
     {
-      key: "clone",
+      key: "git_mirror",
       label: "Creating the persistent Git mirror",
       hint: "A private copy of the repository history",
       icon: GitBranch,
       done: isComplete || status?.commit_sha != null || (currentStageIndex ?? -1) > 0,
     },
     {
-      key: "analyze",
+      key: "structure_analysis",
       label: "Analyzing repository structure",
       hint: "Detecting languages, folders and entry points",
       icon: Layers,
@@ -91,28 +110,37 @@ export default function OnboardingPage() {
           Object.keys(status.languages_detected).length > 0),
     },
     {
-      key: "index",
+      key: "file_symbol_indexing",
       label: "Indexing files and symbols",
       hint: "Naming every file and the pieces inside it",
       icon: Boxes,
       done: isComplete || (currentStageIndex ?? -1) > 2 || (status?.files_indexed ?? 0) > 0,
     },
     {
-      key: "symbols",
+      key: "relationship_extraction",
       label: "Extracting call relationships",
       hint: "Working out which parts talk to which",
       icon: Braces,
-      done: isComplete || (currentStageIndex ?? -1) > 3 || (status?.symbols_indexed ?? 0) > 0,
+      done:
+        isComplete ||
+        (currentStageIndex ?? -1) > 3 ||
+        (status?.relationships_indexed ?? 0) > 0 ||
+        (status?.symbols_indexed ?? 0) > 0,
     },
     {
-      key: "complete",
+      key: "repository_overview",
       label: "Building the repository overview",
       hint: "Writing the plain-English picture of the project",
       icon: Sparkles,
-      done: isComplete,
+      done: isComplete || Boolean(status?.repository_overview?.summary),
     },
-  ];
-  const firstIncomplete = steps.findIndex((step) => !step.done);
+  ].map((step) => {
+    const persisted = stageByKey.get(step.key);
+    return { ...step, persisted };
+  });
+  const firstIncomplete = steps.findIndex(
+    (step) => !(step.persisted ? ["completed", "complete", "partially_completed", "partially_complete"].includes(step.persisted.status) : step.done),
+  );
   const activeStepIndex = currentStageIndex ?? firstIncomplete;
 
   const retry = async () => {
@@ -139,8 +167,10 @@ export default function OnboardingPage() {
               : isFailed
                 ? "Something interrupted ingestion. The details below show what needs attention."
                 : status?.status === "queued"
-                  ? "Waiting for a worker to pick this up. This page updates automatically."
-                  : "PRISM is reading the repository and building its map. This page updates automatically."
+                  ? status?.worker_ready === false
+                    ? "Background worker is unavailable or paused — retry once the worker service is healthy."
+                    : status?.indexing_summary || "Queued for a worker to pick this up. This page updates automatically."
+                  : status?.indexing_summary || "PRISM is reading the repository and building its map. This page updates automatically."
         }
         meta={
           <>
@@ -152,6 +182,9 @@ export default function OnboardingPage() {
               />
               {status?.indexing_status || status?.status || "starting"}
             </Badge>
+            {status?.worker_status && !isComplete && !isFailed && (
+              <span className="prism-chip">worker {status.worker_status}</span>
+            )}
             {status?.commit_sha && (
               <span className="prism-chip">commit {status.commit_sha.substring(0, 12)}</span>
             )}
@@ -159,7 +192,7 @@ export default function OnboardingPage() {
         }
         actions={
           <>
-            {isComplete && (
+            {(isComplete || isPartial) && (
               <Button onClick={() => router.push(`/repos/${repoId}`)}>
                 View dashboard
                 <ArrowRight className="ml-1.5 h-4 w-4" />
@@ -180,7 +213,7 @@ export default function OnboardingPage() {
         <CardContent className="p-5 sm:p-6">
           <div className="flex flex-col items-center gap-6 sm:flex-row sm:items-center sm:gap-8">
             <div className="relative shrink-0">
-              {!isComplete && !isFailed && (
+              {!isComplete && !isPartial && !isFailed && (
                 <span className="prism-pulse-ring absolute inset-0 rounded-full" aria-hidden />
               )}
               <div
@@ -205,6 +238,8 @@ export default function OnboardingPage() {
                         ? "interrupted"
                         : isComplete
                           ? "complete"
+                          : isPartial
+                            ? "partial"
                           : status?.status === "queued"
                             ? "queued"
                             : "working"}
@@ -278,9 +313,30 @@ export default function OnboardingPage() {
               }}
             />
             {steps.map((step, i) => {
-              const isDone = step.done;
-              const isCurrent = isRunning && !isDone && i === activeStepIndex;
-              const isQueued = status?.status === "queued" && !isDone && i === firstIncomplete;
+              const persisted = step.persisted;
+              const pStatus = persisted?.status;
+              const isDone = pStatus
+                ? ["completed", "complete", "partially_completed", "partially_complete"].includes(pStatus)
+                : step.done;
+              const isStagePartial = pStatus
+                ? ["partially_completed", "partially_complete"].includes(pStatus)
+                : false;
+              const isStageFailed = pStatus ? pStatus === "failed" : isFailed;
+              const isCurrent = pStatus
+                ? pStatus === "running"
+                : isRunning && !isDone && i === activeStepIndex;
+              const isQueued = pStatus
+                ? pStatus === "queued"
+                : status?.status === "queued" && !isDone && i === firstIncomplete;
+              const countText =
+                persisted && persisted.processed != null && persisted.total != null
+                  ? ` (${persisted.processed}/${persisted.total})`
+                  : "";
+              const durationText =
+                persisted && persisted.duration_ms != null
+                  ? ` · ${(persisted.duration_ms / 1000).toFixed(1)}s`
+                  : "";
+              const hintText = `${persisted?.operation || step.hint}${countText}${durationText}`;
               const Icon = step.icon;
               return (
                 <div key={step.key} className="relative flex items-center gap-3.5 py-1.5">
@@ -288,16 +344,16 @@ export default function OnboardingPage() {
                     className={
                       isDone
                         ? "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-emerald-400/30 bg-emerald-400/[0.12] text-emerald-300"
-                        : isCurrent && !isFailed
+                        : isCurrent && !isStageFailed
                           ? "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-prism-mint/30 bg-prism-mint/[0.12] text-prism-mint"
-                          : isFailed
+                          : isStageFailed
                             ? "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-red-400/30 bg-red-400/[0.1] text-red-300"
                             : "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/[0.09] bg-[#0a0e12] text-slate-500"
                     }
                   >
                     {isDone ? (
                       <CheckCircle2 className="h-4 w-4" />
-                    ) : isFailed ? (
+                    ) : isStageFailed ? (
                       <XCircle className="h-4 w-4" />
                     ) : isCurrent ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -313,35 +369,43 @@ export default function OnboardingPage() {
                     >
                       {step.label}
                     </p>
-                    <p className="mt-0.5 text-[11px] text-prism-text-muted">{step.hint}</p>
+                    <p className="mt-0.5 text-[11px] text-prism-text-muted">
+                      {persisted?.error || hintText}
+                    </p>
                   </div>
                   <span
                     className={`shrink-0 text-[10px] uppercase tracking-[0.14em] ${
-                      isDone
-                        ? "text-emerald-300/80"
-                        : isCurrent && !isFailed
-                          ? "text-prism-mint/80"
-                          : isQueued
-                            ? "text-sky-300/80"
-                            : "text-slate-600"
+                      isStagePartial
+                        ? "text-amber-300/80"
+                        : isDone
+                          ? "text-emerald-300/80"
+                          : isCurrent && !isStageFailed
+                            ? "text-prism-mint/80"
+                            : isQueued
+                              ? "text-sky-300/80"
+                              : isStageFailed
+                                ? "text-red-300/80"
+                                : "text-slate-600"
                     }`}
                     style={{ fontFamily: "var(--font-mono)" }}
                   >
-                    {isDone
-                      ? "done"
-                      : isFailed
-                        ? "interrupted"
-                        : isQueued
-                          ? "queued"
-                          : isCurrent
-                            ? "working"
-                            : "waiting"}
+                    {isStagePartial
+                      ? "partial"
+                      : isDone
+                        ? "done"
+                        : isStageFailed
+                          ? "interrupted"
+                          : isQueued
+                            ? "queued"
+                            : isCurrent
+                              ? "working"
+                              : "waiting"}
                   </span>
                 </div>
               );
             })}
           </div>
-          {isComplete && (status?.symbols_indexed ?? 0) === 0 && (
+          {isBranchReady && (status?.symbols_indexed ?? 0) === 0 && (
             <p className="mt-3 border-t border-white/[0.06] pt-3 text-xs text-prism-text-muted">
               No supported source files were found for symbol extraction. Every file is still
               indexed.

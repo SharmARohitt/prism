@@ -46,6 +46,7 @@ from prism.core.explanation_history import (
 from prism.core.git_mirror import GitMirror, is_safe_file_path
 from prism.database import get_db
 from prism.llm.provider import StubProvider, get_available_provider
+from prism.logging_config import get_logger
 from prism.models import (
     AnalysisJob,
     Branch,
@@ -61,6 +62,7 @@ from prism.worker.branches import persist_commit_changes
 from prism.worker.explain import explanation_counts
 
 router = APIRouter(prefix="/api/repositories", tags=["commits"])
+logger = get_logger("prism.api.commits")
 MAX_WINDOW_DAYS = 90
 MAX_PATCH_CHARS = 30000
 
@@ -168,6 +170,11 @@ async def _ensure_commit_explanation(
     commit: Commit,
     selected_branch: Branch | None,
 ):
+    """Get current explanation without blocking on generation.
+    
+    If a full explanation exists, returns it immediately. If not, schedules 
+    async generation but returns None/partial to avoid blocking the detail view.
+    """
     version = await current_explanation(
         db,
         repo.id,
@@ -175,48 +182,28 @@ async def _ensure_commit_explanation(
         branch_context=selected_branch.name if selected_branch else None,
         fallback_to_canonical=selected_branch is not None,
     )
+    # If we have a complete version, return it immediately
     if version and version.summary and isinstance(version.detail, dict) and version.detail:
         return version
 
-    # Use the real LLM provider — Ollama when available, deterministic fallback
-    # otherwise. Never hardcode StubProvider here or the on-demand /explain
-    # endpoint will never produce natural-language output.
-    provider = await get_available_provider()
-    branch_context = (
-        selected_branch.name
-        if selected_branch
-        else repo.selected_branch or repo.default_branch
-    )
-    index_evidence = await gather_index_evidence(
-        db, repo.id, commit.sha, CommitFacts.from_commit(commit).files
-    )
-    ctx = await context_for(
-        CommitFacts.from_commit(commit),
-        provider,
-        GitMirror(repo.id, repo.url, repo.mirror_path),
-        index_evidence=index_evidence,
-        branch_context=branch_context,
-    )
-    explanation, _ = await explain_detailed(ctx, provider)
+    # Don't block on explanation generation in the detail view.
+    # Schedule it asynchronously instead and return what we have (None or partial).
+    # This prevents "Loading evidence…" from spinning forever.
     try:
-        return await append_explanation(
-            db,
-            repo.id,
-            commit.sha,
-            summary=explanation.summary,
-            detail=explanation.model_dump(),
-            analyzer_version=DETERMINISTIC_STAMP,
-            model="deterministic",
-            ctx=ctx,
-            branch_context=selected_branch.name if selected_branch else None,
-            force=False,
+        from prism.worker.tasks import create_and_enqueue_job
+        # Queue explanation generation but don't wait for it
+        await create_and_enqueue_job(
+            repository_id=repo.id,
+            job_type=JobType.EXPLAIN_COMMITS,
+            commit_sha=commit.sha,
+            branch_name=selected_branch.name if selected_branch else None,
         )
     except Exception as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail=f"Explanation could not be saved: {exc}",
-        ) from exc
+        # Silently fail—don't block detail view on explanation scheduling
+        logger.debug(f"Failed to schedule explanation for {commit.sha}: {exc}")
+    
+    # Return current version (even if None/partial)—don't block waiting for new generation
+    return version
 
 
 

@@ -56,6 +56,19 @@ class TestGitMirror:
         assert not mirror.exists
 
     @pytest.mark.asyncio
+    async def test_cleanup_closes_repository_before_removing_mirror(
+        self, mock_git_repo, tmp_path
+    ):
+        mirror = GitMirror(
+            "cleanup-test", mock_git_repo, tmp_path / "mirror", allow_local=True
+        )
+        await mirror.get_head_sha()
+
+        mirror.cleanup()
+
+        assert not mirror.mirror_dir.exists()
+
+    @pytest.mark.asyncio
     async def test_blocking_operations_run_off_loop_and_serialize(self, tmp_path):
         mirror = GitMirror("threaded", "unused", tmp_path / "mirror")
         loop_thread = threading.get_ident()
@@ -267,7 +280,7 @@ class TestGitMirror:
         )
 
         assert await mirror.get_default_branch() is None
-        git_command.symbolic_ref.assert_not_called()
+        assert all(len(call.args) == 1 for call in git_command.symbolic_ref.call_args_list)
 
     @pytest.mark.asyncio
     async def test_branch_discovery_survives_default_head_probe_failure(
@@ -281,6 +294,7 @@ class TestGitMirror:
         git_command = SimpleNamespace(
             ls_remote=Mock(side_effect=git.GitCommandError("ls-remote", 1)),
             symbolic_ref=Mock(),
+            for_each_ref=Mock(return_value="refs/heads/master\n"),
             rev_list=Mock(return_value="1"),
         )
         mirror._repo = SimpleNamespace(
@@ -291,10 +305,10 @@ class TestGitMirror:
 
         discovery = await mirror.discover_branches()
 
-        assert discovery.default_branch is None
+        assert discovery.default_branch == "master"
         assert discovery.branches
         assert discovery.errors == []
-        git_command.symbolic_ref.assert_not_called()
+        assert all(len(call.args) == 1 for call in git_command.symbolic_ref.call_args_list)
 
     @pytest.mark.asyncio
     async def test_branch_discovery_reuses_counts_for_unchanged_heads(
@@ -306,6 +320,7 @@ class TestGitMirror:
         head = await mirror.get_head_sha()
         real_repo = mirror._repo
         git_command = Mock()
+        git_command.for_each_ref.return_value = "refs/heads/master\n"
         mirror._repo = SimpleNamespace(
             git=git_command,
             commit=real_repo.commit,

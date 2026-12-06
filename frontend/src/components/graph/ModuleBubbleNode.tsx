@@ -56,11 +56,11 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
         style={{
           borderColor: selected ? data.color : `${data.color}55`,
           background: selected
-            ? `radial-gradient(circle at 35% 30%, ${data.color}30, rgba(9,13,18,0.94) 75%)`
-            : `radial-gradient(circle at 35% 30%, ${data.color}1a, rgba(8,12,17,0.92) 78%)`,
+            ? `radial-gradient(circle at 35% 30%, ${data.color}38, #FFFFFF 75%)`
+            : `radial-gradient(circle at 35% 30%, ${data.color}20, #FFFFFF 78%)`,
           boxShadow: selected
-            ? `0 0 0 2px ${data.color}55, 0 18px 38px rgba(0,0,0,0.65)`
-            : `inset 0 1px 0 rgba(255,255,255,0.05), 0 12px 28px rgba(0,0,0,0.45)`,
+            ? `0 0 0 2px ${data.color}55, 0 18px 38px rgba(15,23,42,0.18)`
+            : `inset 0 1px 0 rgba(255,255,255,0.9), 0 12px 28px rgba(15,23,42,0.12)`,
         }}
       >
         <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
@@ -83,13 +83,13 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
         </span>
 
         <span
-          className="max-w-full truncate px-1 text-xs font-semibold text-slate-100"
+          className="max-w-full truncate px-1 text-xs font-semibold text-slate-900"
           title={data.path}
         >
           {data.name}
         </span>
 
-        <div className="mt-1 flex flex-wrap items-center justify-center gap-1 text-[9px] font-mono text-slate-400">
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-1 text-[9px] font-mono text-slate-600">
           <span>{data.fileCount}f</span>
           <span>·</span>
           <span>{data.symbolCount} sym</span>
@@ -135,10 +135,10 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
       )}
       style={{
         borderColor: selected ? data.color : `${data.color}3d`,
-        background: `radial-gradient(120% 100% at 25% 15%, ${data.color}14, rgba(8,12,17,0.52) 68%)`,
+        background: `radial-gradient(120% 100% at 25% 15%, ${data.color}18, rgba(255,255,255,0.86) 68%)`,
         boxShadow: selected
-          ? `0 0 0 2px ${data.color}44, inset 0 1px 0 rgba(255,255,255,0.06)`
-          : "inset 0 1px 0 rgba(255,255,255,0.04), 0 14px 36px rgba(0,0,0,0.35)",
+          ? `0 0 0 2px ${data.color}44, inset 0 1px 0 rgba(255,255,255,0.9)`
+          : "inset 0 1px 0 rgba(255,255,255,0.9), 0 14px 36px rgba(15,23,42,0.10)",
       }}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
@@ -154,7 +154,7 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
         </span>
 
         <span
-          className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-slate-100"
+          className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-slate-900"
           title={data.path}
         >
           {data.name}
@@ -170,7 +170,7 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
         )}
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <span className="rounded-full border border-white/[0.08] bg-black/35 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9px] text-slate-600">
             {data.fileCount}f
             {data.classCount > 0 ? ` · ${data.classCount}c` : ""}
             {fnTotal > 0 ? ` · ${fnTotal}fn` : ""}

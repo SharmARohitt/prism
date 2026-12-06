@@ -198,9 +198,7 @@ async def record_cache_hit(
     Creates an ExplanationVersion entry that references the cached explanation,
     marking it as reused (not regenerated).
     """
-    from prism.core.explanation_history import model_stamp
     from prism.models import ExplanationCache, ExplanationVersion
-    from prism.database import get_db
     
     async with get_session() as session:
         # Create a new explanation version that references the cached one

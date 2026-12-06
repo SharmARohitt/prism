@@ -45,9 +45,17 @@ const queuedStatus: IngestionStatus = {
   languages_detected: {},
   files_indexed: 0,
   symbols_indexed: 0,
+  unsupported_languages: {},
+  branches_discovered: 0,
+  branches_accessible: 0,
   errors: [],
   warnings: [],
   error_message: null,
+  has_symbols: false,
+  has_accessible_branches: false,
+  selected_branch_ready: false,
+  indexing_status: "pending",
+  indexing_summary: "Waiting for a worker to analyze the selected branch.",
 };
 
 describe("OnboardingPage", () => {
@@ -65,8 +73,24 @@ describe("OnboardingPage", () => {
     render(<OnboardingPage />);
 
     expect(await screen.findByText("Waiting to start")).toBeInTheDocument();
-    expect(screen.getAllByText("queued")).toHaveLength(3);
+    expect(screen.getAllByText("queued")).toHaveLength(2);
     expect(screen.queryByText("working")).not.toBeInTheDocument();
     expect(screen.queryByText("complete")).not.toBeInTheDocument();
+  });
+
+  it("does not mark discovered branches as ready before selected-branch analysis", async () => {
+    vi.mocked(api.getIngestionStatus).mockResolvedValue({
+      ...queuedStatus,
+      branches_discovered: 4,
+      branches_accessible: 4,
+      has_accessible_branches: true,
+      indexing_status: "complete",
+    });
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("Waiting to start")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /view dashboard/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("100%")).not.toBeInTheDocument();
   });
 });

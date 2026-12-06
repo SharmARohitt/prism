@@ -14,6 +14,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import random
+import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -21,13 +24,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from prism.config import get_settings
-from prism.core.git_mirror import GitMirror
+from prism.core.git_mirror import GitMirror, detect_language
 from prism.core.indexer import CodeIndexer
 from prism.core.review import ReviewEngine
+from prism.core.workspaces import EphemeralWorkspaceManager
 from prism.database import get_session
 from prism.logging_config import get_logger
 from prism.models import (
@@ -141,9 +145,9 @@ class JobQueue:
 
     def __init__(
         self,
-        concurrency: int = 2,
+        concurrency: int = 4,
         explain_concurrency: int = 1,
-        interactive_concurrency: int = 1,
+        interactive_concurrency: int = 3,
     ):
         self._queue: asyncio.PriorityQueue[tuple[int, int, dict]] = asyncio.PriorityQueue()
         self._interactive_queue: asyncio.PriorityQueue[tuple[int, int, dict]] = asyncio.PriorityQueue()
@@ -158,6 +162,38 @@ class JobQueue:
         self._enqueued_priorities: dict[str, int] = {}
         self._sequence = 0
         self._recovery_task: asyncio.Task | None = None
+        self._worker_instance_id = f"worker-{os.getpid()}-{uuid4().hex[:8]}"
+        self._in_flight_jobs: dict[str, tuple[str, asyncio.Task]] = {}
+        self._last_recovery_at: datetime | None = None
+
+    def health_snapshot(self) -> dict[str, Any]:
+        """Return live worker pool readiness and queue telemetry."""
+        alive_workers = sum(1 for t in self._tasks if not t.done())
+        return {
+            "running": self._running and alive_workers > 0,
+            "worker_status": "active" if (self._running and self._in_flight_jobs) else ("running" if self._running else "stopped"),
+            "worker_instance_id": self._worker_instance_id,
+            "alive_workers": alive_workers,
+            "concurrency": self._concurrency,
+            "interactive_concurrency": self._interactive_concurrency,
+            "explain_concurrency": self._explain_concurrency,
+            "active_jobs": len(self._in_flight_jobs),
+            "active_repositories": sorted({repo_id for repo_id, _ in self._in_flight_jobs.values()}),
+            "queued_in_memory": self._interactive_queue.qsize() + self._queue.qsize() + self._explain_queue.qsize(),
+            "last_recovery_at": self._last_recovery_at.isoformat() if self._last_recovery_at else None,
+        }
+
+    async def cancel_active_for_repo(self, repository_id: str | None = None) -> int:
+        """Cancel and await in-flight tasks for one repository or all repositories."""
+        to_cancel: list[tuple[str, asyncio.Task]] = []
+        for job_id, (repo_id, task) in list(self._in_flight_jobs.items()):
+            if repository_id is None or repo_id == repository_id:
+                if not task.done():
+                    task.cancel()
+                    to_cancel.append((job_id, task))
+        if to_cancel:
+            await asyncio.gather(*(task for _, task in to_cancel), return_exceptions=True)
+        return len(to_cancel)
 
     def register_handler(self, job_type: str, handler: Callable) -> None:
         self._handlers[job_type] = handler
@@ -218,6 +254,7 @@ class JobQueue:
         self._recovery_task = asyncio.create_task(self._recovery_loop())
         logger.info(
             "worker_pool_started",
+            worker_instance_id=self._worker_instance_id,
             concurrency=self._concurrency,
             interactive_concurrency=self._interactive_concurrency,
             explain_concurrency=self._explain_concurrency,
@@ -233,16 +270,18 @@ class JobQueue:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._recovery_task = None
+        self._in_flight_jobs.clear()
         self._enqueued_ids.clear()
         self._enqueued_priorities.clear()
         logger.info("worker_pool_stopped")
 
     async def _recovery_loop(self) -> None:
-        interval = max(1.0, min(30.0, get_settings().job_timeout_seconds / 3))
+        interval = max(1.0, min(15.0, get_settings().job_timeout_seconds / 3))
         while self._running:
             await asyncio.sleep(interval)
             try:
                 await requeue_pending_jobs(self)
+                self._last_recovery_at = datetime.now(timezone.utc)
             except Exception as exc:
                 logger.error("job_recovery_failed", error=str(exc))
 
@@ -280,6 +319,7 @@ class JobQueue:
         worker_id: int,
         queue: asyncio.PriorityQueue[tuple[int, int, dict]],
     ) -> None:
+        worker_tag = f"{self._worker_instance_id}:{worker_id}"
         while self._running:
             try:
                 priority, _, job_data = await asyncio.wait_for(queue.get(), timeout=1.0)
@@ -287,12 +327,25 @@ class JobQueue:
                 continue
 
             job_id = job_data.get("job_id", "")
+            repo_id = job_data.get("repository_id", "")
             if self._enqueued_priorities.get(job_id) != priority:
                 queue.task_done()
                 continue
             self._enqueued_ids.discard(job_id)
             self._enqueued_priorities.pop(job_id, None)
             try:
+                # Prevent multiple concurrent jobs on the same repo from saturating SQLite or mirror locks.
+                max_per_repo = max(1, getattr(get_settings(), "max_concurrent_jobs_per_repo", 1))
+                in_flight_for_repo = sum(
+                    1 for _, (active_repo_id, t) in self._in_flight_jobs.items()
+                    if active_repo_id == repo_id and not t.done()
+                )
+                if repo_id and in_flight_for_repo >= max_per_repo:
+                    # Re-queue with slight penalty/yield so other repositories proceed without blocking.
+                    await asyncio.sleep(0.05)
+                    await self.enqueue(job_data)
+                    continue
+
                 try:
                     claimed = await self._claim_job(job_id)
                 except Exception as exc:
@@ -301,6 +354,10 @@ class JobQueue:
                 if not claimed:
                     continue
                 job_type = claimed["job_type"]
+                claimed["_worker_id"] = worker_tag
+                current_task = asyncio.current_task()
+                if current_task is not None:
+                    self._in_flight_jobs[job_id] = (claimed.get("repository_id", repo_id), current_task)
                 heartbeat = asyncio.create_task(
                     self._heartbeat_job(job_id, claimed["attempt"])
                 )
@@ -318,8 +375,16 @@ class JobQueue:
                             result_data=result or {},
                             expected_attempt=claimed["attempt"],
                         )
+                    except asyncio.CancelledError:
+                        await self._update_job_status(
+                            job_id,
+                            JobStatus.CANCELLED,
+                            error="Job cancelled during shutdown or repository removal",
+                            expected_attempt=claimed["attempt"],
+                        )
+                        raise
                     except JobExecutionError as exc:
-                        logger.error("job_failed", job_id=job_id, job_type=job_type, error=str(exc))
+                        logger.error("job_failed", job_id=job_id, job_type=job_type, worker_id=worker_tag, error=str(exc))
                         await self._retry_or_fail(
                             job_id,
                             claimed,
@@ -328,7 +393,7 @@ class JobQueue:
                             expected_attempt=claimed["attempt"],
                         )
                     except Exception as exc:
-                        logger.error("job_failed", job_id=job_id, job_type=job_type, error=str(exc))
+                        logger.error("job_failed", job_id=job_id, job_type=job_type, worker_id=worker_tag, error=str(exc))
                         await self._retry_or_fail(
                             job_id,
                             claimed,
@@ -336,6 +401,7 @@ class JobQueue:
                             expected_attempt=claimed["attempt"],
                         )
                 finally:
+                    self._in_flight_jobs.pop(job_id, None)
                     heartbeat.cancel()
                     try:
                         await heartbeat
@@ -360,12 +426,16 @@ class JobQueue:
                 .where(
                     AnalysisJob.id == job_id,
                     AnalysisJob.status == JobStatus.QUEUED,
+                    AnalysisJob.cancelled_at.is_(None),
                     (AnalysisJob.lease_until.is_(None)) | (AnalysisJob.lease_until <= now),
+                    (AnalysisJob.next_retry_at.is_(None)) | (AnalysisJob.next_retry_at <= now),
                 )
                 .values(
                     status=JobStatus.RUNNING,
                     attempt=AnalysisJob.attempt + 1,
                     lease_until=datetime.fromtimestamp(lease_until, timezone.utc),
+                    worker_id=self._worker_instance_id,
+                    next_retry_at=None,
                     started_at=now,
                     updated_at=now,
                     error_message=None,
@@ -384,6 +454,9 @@ class JobQueue:
                 )
             ).one()
             job, repository = row
+            queue_wait_ms = None
+            if job.created_at is not None:
+                queue_wait_ms = max(0, round((now - _as_utc(job.created_at)).total_seconds() * 1000))
             payload = dict(job.payload or {})
             payload.update({
                 "job_id": job.id,
@@ -393,6 +466,7 @@ class JobQueue:
                 "pr_id": job.pr_id,
                 "attempt": job.attempt,
                 "max_attempts": job.max_attempts,
+                "queue_wait_ms": queue_wait_ms,
                 "_dispatch_priority": _dispatch_priority(payload, repository),
             })
             await session.commit()
@@ -408,6 +482,8 @@ class JobQueue:
         expected_attempt: int | None = None,
     ) -> None:
         """Finish only the attempt that still owns the job's lease."""
+        now = datetime.now(timezone.utc)
+        backoff_seconds = 0.0
         async with get_session() as session:
             query = select(AnalysisJob).where(AnalysisJob.id == job_id)
             if expected_attempt is not None:
@@ -418,29 +494,41 @@ class JobQueue:
             job = (await session.execute(query)).scalar_one_or_none()
             if not job:
                 return
-            retry = job.attempt < job.max_attempts
+            retry = job.attempt < job.max_attempts and job.cancelled_at is None
             job.status = JobStatus.QUEUED if retry else JobStatus.FAILED
             job.error_message = error
             job.lease_until = None
+            job.worker_id = None
             job.started_at = None
-            job.updated_at = datetime.now(timezone.utc)
+            job.updated_at = now
+            if retry:
+                backoff_seconds = min(60.0, (2.0 ** max(0, job.attempt - 1)) + random.uniform(0.1, 0.5))
+                job.next_retry_at = now + timedelta(seconds=backoff_seconds)
+            else:
+                job.next_retry_at = None
+                job.completed_at = now
             if result_data is not None:
                 job.result_data = result_data
-            if not retry:
-                job.completed_at = datetime.now(timezone.utc)
             payload = dict(job.payload or {})
             await session.commit()
         if retry:
-            try:
-                await self.enqueue({
-                    "job_id": job_id,
-                    "job_type": job_data["job_type"],
-                    "_dispatch_priority": job_data.get("_dispatch_priority"),
-                    **payload,
-                })
-            except Exception as exc:
-                # The row is durable; the periodic dispatcher will enqueue it.
-                logger.error("job_retry_enqueue_failed", job_id=job_id, error=str(exc))
+            retry_payload = {
+                "job_id": job_id,
+                "job_type": job_data["job_type"],
+                "_dispatch_priority": job_data.get("_dispatch_priority"),
+                **payload,
+            }
+
+            async def _delayed_enqueue() -> None:
+                await asyncio.sleep(backoff_seconds)
+                if self._running:
+                    try:
+                        await self.enqueue(retry_payload)
+                    except Exception as exc:
+                        logger.error("job_retry_enqueue_failed", job_id=job_id, error=str(exc))
+
+            if self._running:
+                asyncio.create_task(_delayed_enqueue())
 
     async def _update_job_status(
         self,
@@ -453,10 +541,11 @@ class JobQueue:
         expected_attempt: int | None = None,
     ) -> bool:
         """Update a job only if this worker still owns the current attempt."""
+        now = datetime.now(timezone.utc)
         async with get_session() as session:
             values: dict[str, Any] = {
                 "status": status,
-                "updated_at": datetime.now(timezone.utc),
+                "updated_at": now,
             }
             if progress is not None:
                 values["progress"] = progress
@@ -465,10 +554,12 @@ class JobQueue:
             if result_data is not None:
                 values["result_data"] = result_data
             if status == JobStatus.RUNNING:
-                values["started_at"] = datetime.now(timezone.utc)
-            if status in (JobStatus.COMPLETED, JobStatus.FAILED):
-                values["completed_at"] = datetime.now(timezone.utc)
+                values["started_at"] = now
+            if status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+                values["completed_at"] = now
                 values["lease_until"] = None
+                if status == JobStatus.CANCELLED:
+                    values["cancelled_at"] = now
 
             query = update(AnalysisJob).where(AnalysisJob.id == job_id)
             if expected_attempt is not None:
@@ -516,22 +607,13 @@ def _persisted_job_data(job: AnalysisJob) -> dict[str, Any]:
 
 
 async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
-    """Dispatch queued work and recover only expired running leases.
-
-    This is safe to call while other worker processes are alive: a live lease is
-    never reset, and duplicate dispatches are harmless because claiming a job is
-    an atomic status/attempt transition.
-
-    Stale queued jobs (older than STALE_JOB_SECONDS) are failed instead of
-    being rediscovered forever — the queue lost them across a crash and their
-    work is better requested fresh.
-    """
+    """Dispatch queued work fairly across repositories and recover expired running leases."""
     now = datetime.now(timezone.utc)
     expired = or_(AnalysisJob.lease_until.is_(None), AnalysisJob.lease_until <= now)
     pending: list[dict] = []
+    active_ids: set[str] = set()
 
     async with get_session() as session:
-        # ── Expire stale queued jobs first ──────────────────────
         stale_cutoff = now - timedelta(seconds=STALE_JOB_SECONDS)
         stale = await session.execute(
             update(AnalysisJob)
@@ -555,11 +637,14 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
                 AnalysisJob.status == JobStatus.RUNNING,
                 expired,
                 AnalysisJob.attempt < AnalysisJob.max_attempts,
+                AnalysisJob.cancelled_at.is_(None),
             )
             .values(
                 status=JobStatus.QUEUED,
                 started_at=None,
                 lease_until=None,
+                worker_id=None,
+                next_retry_at=None,
                 error_message="Worker lease expired; retrying",
                 updated_at=now,
             )
@@ -574,10 +659,18 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
             .values(
                 status=JobStatus.FAILED,
                 lease_until=None,
+                worker_id=None,
                 error_message="Worker lease expired after the final attempt",
                 completed_at=now,
                 updated_at=now,
             )
+        )
+        active_ids = set(
+            (
+                await session.execute(
+                    select(AnalysisJob.id).where(AnalysisJob.status == JobStatus.RUNNING)
+                )
+            ).scalars()
         )
         branch_name = AnalysisJob.payload["branch_name"].as_string()
         dispatch_priority = case(
@@ -594,21 +687,53 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
             await session.execute(
                 select(AnalysisJob, dispatch_priority.label("dispatch_priority"))
                 .join(Repository, Repository.id == AnalysisJob.repository_id)
-                .where(AnalysisJob.status == JobStatus.QUEUED)
+                .where(
+                    AnalysisJob.status == JobStatus.QUEUED,
+                    AnalysisJob.cancelled_at.is_(None),
+                    or_(AnalysisJob.next_retry_at.is_(None), AnalysisJob.next_retry_at <= now),
+                )
                 .order_by(dispatch_priority, AnalysisJob.created_at.asc())
-                .limit(PENDING_DISPATCH_LIMIT)
+                .limit(max(PENDING_DISPATCH_LIMIT * 4, 80))
             )
         ).all()
-        pending = []
+
+        # Fairly interleave non-interactive jobs across repositories while always keeping priority 0/1 first.
+        high_prio: list[dict] = []
+        by_repo: dict[str, list[dict]] = {}
+        repo_order: list[str] = []
         for job, priority in rows:
             job_data = _persisted_job_data(job)
             job_data["_dispatch_priority"] = int(priority)
-            pending.append(job_data)
+            if int(priority) <= 1:
+                high_prio.append(job_data)
+            else:
+                bucket = by_repo.setdefault(job.repository_id, [])
+                if not bucket:
+                    repo_order.append(job.repository_id)
+                bucket.append(job_data)
+
+        interleaved: list[dict] = []
+        while repo_order and len(high_prio) + len(interleaved) < max(PENDING_DISPATCH_LIMIT, len(high_prio) + PENDING_DISPATCH_LIMIT):
+            next_round: list[str] = []
+            for rid in repo_order:
+                bucket = by_repo[rid]
+                if bucket:
+                    interleaved.append(bucket.pop(0))
+                    if bucket:
+                        next_round.append(rid)
+            repo_order = next_round
+
+        pending = high_prio + interleaved
         await session.commit()
 
     queue = queue or get_job_queue()
     for job_data in pending:
         await queue.enqueue(job_data)
+
+    try:
+        EphemeralWorkspaceManager().cleanup_stale(active_job_ids=active_ids)
+    except Exception as exc:
+        logger.debug("stale_workspace_cleanup_skipped", error=str(exc))
 
     if retried.rowcount or exhausted.rowcount or pending or stale.rowcount:
         logger.info(
@@ -621,23 +746,73 @@ async def requeue_pending_jobs(queue: JobQueue | None = None) -> int:
     return len(pending)
 
 
+async def cancel_repository_jobs(
+    repository_id: str | None = None,
+    *,
+    reason: str = "Cancelled because repository was removed",
+) -> int:
+    """Cancel active and queued jobs for one repository or all repositories."""
+    queue = get_job_queue()
+    await queue.cancel_active_for_repo(repository_id)
+    now = datetime.now(timezone.utc)
+    async with get_session() as session:
+        query = update(AnalysisJob).where(
+            AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])
+        )
+        if repository_id is not None:
+            query = query.where(AnalysisJob.repository_id == repository_id)
+        res = await session.execute(
+            query.values(
+                status=JobStatus.CANCELLED,
+                cancelled_at=now,
+                completed_at=now,
+                lease_until=None,
+                error_message=reason,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+        return int(res.rowcount or 0)
+
+
 async def recover_expired_jobs(queue: JobQueue | None = None) -> int:
     """Compatibility entry point for callers that only need lease recovery."""
     return await requeue_pending_jobs(queue)
 
 
-async def _set_job_progress(job_id: str, progress: float, *, stage: str | None = None) -> None:
-    """Publish coarse progress and the active onboarding stage."""
+async def _set_job_progress(
+    job_id: str,
+    progress: float,
+    *,
+    stage: str | None = None,
+    stages: list[dict[str, Any]] | None = None,
+    metrics: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Publish real persisted progress, stage details, and telemetry."""
     try:
-        values: dict[str, Any] = {
-            "progress": progress,
-            "updated_at": datetime.now(timezone.utc),
-        }
-        if stage is not None:
-            values["result_data"] = {"stage": stage}
+        now = datetime.now(timezone.utc)
         async with get_session() as session:
+            job = (
+                await session.execute(select(AnalysisJob).where(AnalysisJob.id == job_id))
+            ).scalar_one_or_none()
+            if not job:
+                return
+            data = dict(job.result_data or {})
+            if stage is not None:
+                data["stage"] = stage
+            if stages is not None:
+                data["stages"] = stages
+            if metrics is not None:
+                merged = dict(data.get("metrics") or {})
+                merged.update(metrics)
+                data["metrics"] = merged
+            if extra is not None:
+                data.update(extra)
             await session.execute(
-                update(AnalysisJob).where(AnalysisJob.id == job_id).values(**values)
+                update(AnalysisJob)
+                .where(AnalysisJob.id == job_id)
+                .values(progress=progress, result_data=data, updated_at=now)
             )
             await session.commit()
     except Exception as e:
@@ -758,8 +933,196 @@ def _partial_ingestion_error(result: dict[str, Any]) -> JobExecutionError:
     )
 
 
+def _build_initial_stages() -> list[dict[str, Any]]:
+    """Build the initial stage template with all tracking fields."""
+    return [
+        {
+            "key": "git_mirror",
+            "name": "Creating persistent Git mirror",
+            "status": "queued",
+            "operation": "Waiting to clone or refresh repository mirror",
+            "started_at": None,
+            "completed_at": None,
+            "duration_ms": None,
+            "processed": None,
+            "total": None,
+            "throughput_per_sec": None,
+            "error": None,
+        },
+        {
+            "key": "structure_analysis",
+            "name": "Analyzing repository structure",
+            "status": "queued",
+            "operation": "Waiting for branch discovery and repository layout scan",
+            "started_at": None,
+            "completed_at": None,
+            "duration_ms": None,
+            "processed": None,
+            "total": None,
+            "throughput_per_sec": None,
+            "error": None,
+        },
+        {
+            "key": "file_symbol_indexing",
+            "name": "Indexing files and symbols",
+            "status": "queued",
+            "operation": "Waiting for Tree-sitter parsing and symbol extraction",
+            "started_at": None,
+            "completed_at": None,
+            "duration_ms": None,
+            "processed": None,
+            "total": None,
+            "throughput_per_sec": None,
+            "error": None,
+        },
+        {
+            "key": "relationship_extraction",
+            "name": "Extracting call relationships",
+            "status": "queued",
+            "operation": "Waiting to resolve imports, calls, and inheritance",
+            "started_at": None,
+            "completed_at": None,
+            "duration_ms": None,
+            "processed": None,
+            "total": None,
+            "throughput_per_sec": None,
+            "error": None,
+        },
+        {
+            "key": "repository_overview",
+            "name": "Building repository overview",
+            "status": "queued",
+            "operation": "Waiting for architectural summary synthesis",
+            "started_at": None,
+            "completed_at": None,
+            "duration_ms": None,
+            "processed": None,
+            "total": None,
+            "throughput_per_sec": None,
+            "error": None,
+        },
+    ]
+
+
+def _stage_update(
+    stages: list[dict[str, Any]],
+    key: str,
+    *,
+    status: str | None = None,
+    operation: str | None = None,
+    started_at: str | None = None,
+    completed_at: str | None = None,
+    duration_ms: int | None = None,
+    processed: int | None = None,
+    total: int | None = None,
+    error: str | None = None,
+) -> list[dict[str, Any]]:
+    """Update a stage with metadata including status, timing, and progress."""
+    for item in stages:
+        if item["key"] != key:
+            continue
+        if status is not None:
+            item["status"] = status
+        if operation is not None:
+            item["operation"] = operation
+        if started_at is not None:
+            item["started_at"] = started_at
+        if completed_at is not None:
+            item["completed_at"] = completed_at
+        if duration_ms is not None:
+            item["duration_ms"] = duration_ms
+        if processed is not None:
+            item["processed"] = processed
+        if total is not None:
+            item["total"] = total
+        if error is not None:
+            item["error"] = error
+        # Calculate throughput if we have timing and progress
+        if duration_ms is not None and processed is not None and processed > 0 and duration_ms > 0:
+            item["throughput_per_sec"] = round((processed / (duration_ms / 1000.0)), 2)
+        break
+    return [dict(s) for s in stages]
+
+
+async def _synthesize_repository_overview(
+    session_repo: Repository,
+    structure: Any,
+    snapshots: list[dict],
+    llm_status: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a deterministic, verifiable overview from indexed repository data."""
+    total_files = sum(s.get("files_indexed", 0) for s in snapshots[:1]) or len(getattr(structure, "file_paths", []))
+    total_symbols = sum(s.get("symbols_indexed", 0) for s in snapshots[:1])
+    total_rels = sum(s.get("relationships_indexed", 0) for s in snapshots[:1])
+    langs = dict(getattr(structure, "languages", {}) or {})
+    top_langs = sorted(langs.items(), key=lambda item: item[1], reverse=True)
+    folders = list(getattr(structure, "folders", []) or [])
+    top_modules = sorted({f.split("/", 1)[0] for f in folders if "/" not in f or f.split("/", 1)[0]})[:12]
+    entry_points = list(getattr(structure, "entry_points", []) or [])[:12]
+    manifests = list(getattr(structure, "manifest_files", []) or [])[:12]
+    lang_desc = ", ".join(f"{lang} ({cnt})" for lang, cnt in top_langs[:5]) or "multiple file types"
+
+    top_rel_flows: list[dict[str, Any]] = []
+    module_counts: dict[str, int] = {}
+    if snapshots:
+        iv_id = snapshots[0]["index_version_id"]
+        async with get_session() as session:
+            from prism.models import FileEntry, Relationship
+
+            for (path,) in (
+                await session.execute(select(FileEntry.path).where(FileEntry.index_version_id == iv_id))
+            ).all():
+                mod = path.split("/", 1)[0] if "/" in path else "(root)"
+                module_counts[mod] = module_counts.get(mod, 0) + 1
+            rel_rows = (
+                await session.execute(
+                    select(
+                        Relationship.source_file_path,
+                        Relationship.target_file_path,
+                        Relationship.target_symbol_name,
+                        Relationship.relation_type,
+                    )
+                    .where(
+                        Relationship.index_version_id == iv_id,
+                        Relationship.target_file_path.is_not(None),
+                    )
+                    .limit(20)
+                )
+            ).all()
+            for src_f, tgt_f, tgt_sym, rel_type in rel_rows:
+                top_rel_flows.append({
+                    "source": src_f,
+                    "target": tgt_f or tgt_sym,
+                    "type": rel_type.value if hasattr(rel_type, "value") else str(rel_type),
+                })
+
+    modules_summary = [
+        {"name": name, "file_count": count}
+        for name, count in sorted(module_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+    ] or [{"name": m, "file_count": 0} for m in top_modules[:10]]
+
+    summary = (
+        f"{session_repo.full_name} spans {total_files} indexed file(s) ({lang_desc}) "
+        f"with {total_symbols} symbol(s) and {total_rels} extracted relationship(s)."
+    )
+    if not total_symbols and total_files:
+        summary += " Structural inventory is available, though symbol coverage is incomplete."
+
+    return {
+        "summary": summary,
+        "languages": dict(top_langs),
+        "modules": modules_summary,
+        "entry_points": entry_points,
+        "manifests": manifests,
+        "internal_dependencies": top_rel_flows[:12],
+        "ai_enrichment_status": "queued" if llm_status.get("llm_available") else "deterministic_only",
+        "llm_available": bool(llm_status.get("llm_available")),
+    }
+
+
 async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
-    """Make the selected branch ready quickly, then defer large branch backlogs."""
+    """Run the 5-stage observable ingestion pipeline without blocking on AI or massive commit histories."""
+    from prism.llm.provider import resolve_provider_selection
     from prism.worker.branches import (
         analyze_snapshot,
         persist_branch_discovery,
@@ -769,8 +1132,25 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
 
     repo_id = job_data["repository_id"]
     job_id = job_data["job_id"]
+    worker_id = job_data.get("_worker_id") or "worker"
+    queue_wait_ms = job_data.get("queue_wait_ms")
+    attempt = job_data.get("attempt", 1)
     settings = get_settings()
-    logger.info("starting_initial_ingestion", repo_id=repo_id, job_id=job_id)
+    overall_start = time.monotonic()
+    stages = _build_initial_stages()
+    metrics: dict[str, Any] = {
+        "worker_id": worker_id,
+        "queue_wait_ms": queue_wait_ms,
+        "retry_count": max(0, int(attempt) - 1),
+    }
+    logger.info(
+        "starting_initial_ingestion",
+        repo_id=repo_id,
+        job_id=job_id,
+        worker_id=worker_id,
+        attempt=attempt,
+        queue_wait_ms=queue_wait_ms,
+    )
 
     async with get_session() as session:
         repo = (
@@ -778,16 +1158,66 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
         ).scalar_one_or_none()
         if not repo:
             raise ValueError(f"Repository {repo_id} not found")
+        repo_full_name = repo.full_name
         url = repo.url
         mirror_path = repo.mirror_path
+        repo.sync_state = "syncing"
+        await session.commit()
 
-    await _set_job_progress(job_id, 5.0, stage="cloning")
+    # ── Stage A: Persistent Git mirror ──
+    stage_a_t0 = time.monotonic()
+    stage_a_started = datetime.now(timezone.utc).isoformat()
+    _stage_update(
+        stages,
+        "git_mirror",
+        status="running",
+        operation="Cloning or fetching persistent Git mirror",
+        started_at=stage_a_started,
+    )
+    await _set_job_progress(job_id, 5.0, stage="cloning", stages=stages, metrics=metrics)
+
     mirror = GitMirror(repo_id, url, Path(mirror_path) if mirror_path else None)
-    await mirror.fetch()
-    await _set_job_progress(job_id, 10.0, stage="discovering")
+    try:
+        await mirror.fetch()
+    except Exception as exc:
+        _stage_update(
+            stages,
+            "git_mirror",
+            status="failed",
+            operation="Git mirror acquisition failed",
+            completed_at=datetime.now(timezone.utc).isoformat(),
+            duration_ms=round((time.monotonic() - stage_a_t0) * 1000),
+            error=str(exc),
+        )
+        await _set_job_progress(job_id, 5.0, stage="cloning", stages=stages, metrics=metrics)
+        raise
+
     discovery, _ = await persist_branch_discovery(mirror, repo_id)
     if not discovery.branches:
+        _stage_update(
+            stages,
+            "git_mirror",
+            status="failed",
+            operation="No accessible branches found",
+            completed_at=datetime.now(timezone.utc).isoformat(),
+            duration_ms=round((time.monotonic() - stage_a_t0) * 1000),
+            error="No accessible remote branches were discovered",
+        )
+        await _set_job_progress(job_id, 10.0, stage="discovering", stages=stages, metrics=metrics)
         raise ValueError("No accessible remote branches were discovered")
+
+    git_acquire_ms = round((time.monotonic() - stage_a_t0) * 1000)
+    metrics["git_acquire_ms"] = git_acquire_ms
+    _stage_update(
+        stages,
+        "git_mirror",
+        status="completed",
+        operation=f"Discovered {len(discovery.branches)} branch(es)",
+        completed_at=datetime.now(timezone.utc).isoformat(),
+        duration_ms=git_acquire_ms,
+        processed=len(discovery.branches),
+        total=len(discovery.branches),
+    )
 
     async with get_session() as session:
         repo = (await session.execute(select(Repository).where(Repository.id == repo_id))).scalar_one()
@@ -797,6 +1227,17 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
             repo.selected_branch = discovery.default_branch or discovery.branches[0].name
         await session.commit()
     await _record_mirror_storage(mirror, repo_id, force=True)
+
+    # ── Stage B: Repository structure & bounded branch history ──
+    stage_b_t0 = time.monotonic()
+    _stage_update(
+        stages,
+        "structure_analysis",
+        status="running",
+        operation="Scanning folders, languages, entry points, and branch history",
+        started_at=datetime.now(timezone.utc).isoformat(),
+    )
+    await _set_job_progress(job_id, 15.0, stage="discovering", stages=stages, metrics=metrics)
 
     total_branches = len(discovery.branches)
     failures: list[dict] = [
@@ -810,10 +1251,7 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
         if ":" in error
     ]
     branch_names = [remote.name for remote in discovery.branches]
-    process_all = (
-        total_branches <= settings.initial_ingestion_branch_limit
-        or settings.sync_interval_seconds <= 0
-    )
+    process_all = settings.sync_interval_seconds <= 0
     if process_all:
         active_names = branch_names
     else:
@@ -826,17 +1264,42 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
                 repo.security_review_branch,
             )
             if name in discovered_names
-        ))
+        ))[:settings.initial_ingestion_branch_limit]
     active_name_set = set(active_names)
     deferred_names = [name for name in branch_names if name not in active_name_set]
     active_branches = [
         remote for remote in discovery.branches if remote.name in active_name_set
     ]
 
+    selected_ref = next(
+        (b for b in active_branches if b.name == repo.selected_branch),
+        active_branches[0],
+    )
+    structure = await mirror.analyze_structure(selected_ref.head_sha)
+    metrics["files_discovered"] = len(structure.file_paths)
+    metrics["skipped_ignored_files"] = structure.skipped_ignored_files
+    metrics["skipped_large_or_binary_files"] = structure.skipped_large_or_binary_files
+
     ready_by_head: dict[str, list[str]] = {}
+    history_limit = 500
     for index, remote in enumerate(active_branches, start=1):
+        _stage_update(
+            stages,
+            "structure_analysis",
+            status="running",
+            operation=f"Hydrating branch history ({remote.name})",
+            processed=index - 1,
+            total=len(active_branches),
+        )
+        await _set_job_progress(
+            job_id,
+            15 + round((index - 1) / max(1, len(active_branches)) * 25, 1),
+            stage="history",
+            stages=stages,
+            metrics=metrics,
+        )
         try:
-            await record_branch_history(mirror, repo_id, remote.name)
+            await record_branch_history(mirror, repo_id, remote.name, limit=history_limit)
             ready_by_head.setdefault(remote.head_sha, []).append(remote.name)
         except Exception as exc:
             logger.error("branch_history_failed", repo_id=repo_id, branch=remote.name, error=str(exc))
@@ -847,22 +1310,52 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
                 "error": str(exc),
             })
             await _record_branch_failure(repo_id, remote.name, str(exc), remote.head_sha)
-        await _set_job_progress(
-            job_id,
-            15 + round(index / max(1, len(active_branches)) * 30, 1),
-            stage="history",
-        )
+
+    structure_ms = round((time.monotonic() - stage_b_t0) * 1000)
+    metrics["structure_ms"] = structure_ms
+    _stage_update(
+        stages,
+        "structure_analysis",
+        status="completed" if not failures else "partially_completed",
+        operation=f"Detected {len(structure.file_paths)} file(s) across {len(structure.folders)} folder(s)",
+        completed_at=datetime.now(timezone.utc).isoformat(),
+        duration_ms=structure_ms,
+        processed=len(active_branches),
+        total=len(active_branches),
+    )
+
+    # ── Stage C & D: File/symbol indexing & relationship extraction ──
+    stage_cd_t0 = time.monotonic()
+    eligible_files = len([p for p in structure.file_paths if detect_language(p) is not None]) if "detect_language" in globals() else len(structure.file_paths)
+    _stage_update(
+        stages,
+        "file_symbol_indexing",
+        status="running",
+        operation="Parsing files and extracting symbols with Tree-sitter",
+        started_at=datetime.now(timezone.utc).isoformat(),
+        processed=0,
+        total=eligible_files,
+    )
+    _stage_update(
+        stages,
+        "relationship_extraction",
+        status="running",
+        operation="Resolving imports, function calls, and module dependencies",
+        started_at=datetime.now(timezone.utc).isoformat(),
+        processed=0,
+        total=max(1, len(ready_by_head)),
+    )
+    await _set_job_progress(job_id, 45.0, stage="indexing", stages=stages, metrics=metrics)
 
     snapshots: list[dict] = []
     snapshot_ids: set[str] = set()
     total_heads = len(ready_by_head)
-    await _set_job_progress(job_id, 45.0, stage="indexing")
-    for index, (sha, branch_names) in enumerate(ready_by_head.items(), start=1):
+    for index, (sha, bnames) in enumerate(ready_by_head.items(), start=1):
         try:
             await persist_commit_changes(mirror, repo_id, sha)
         except Exception as exc:
             logger.error("commit_changes_failed", repo_id=repo_id, commit=sha, error=str(exc))
-            for branch_name in branch_names:
+            for branch_name in bnames:
                 failures.append({
                     "branches": [branch_name],
                     "commit_sha": sha,
@@ -871,7 +1364,7 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
                 })
                 await _record_branch_failure(repo_id, branch_name, str(exc), sha)
         else:
-            for branch_name in branch_names:
+            for branch_name in bnames:
                 try:
                     snapshot = await analyze_snapshot(
                         mirror,
@@ -901,19 +1394,95 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
                     await _record_branch_failure(repo_id, branch_name, str(exc), sha)
         await _set_job_progress(
             job_id,
-            45 + round(index / max(1, total_heads) * 45, 1),
+            45 + round(index / max(1, total_heads) * 40, 1),
             stage="indexing",
+            stages=stages,
+            metrics=metrics,
         )
 
-    await _set_job_progress(job_id, 92.0, stage="finishing")
+    index_ms = round((time.monotonic() - stage_cd_t0) * 1000)
+    files_parsed = sum(s.get("files_indexed", 0) for s in snapshots[:1])
+    symbols_extracted = sum(s.get("symbols_indexed", 0) for s in snapshots[:1])
+    relationships_extracted = sum(s.get("relationships_indexed", 0) for s in snapshots[:1])
+    metrics["index_ms"] = index_ms
+    metrics["files_parsed"] = files_parsed
+    metrics["symbols_extracted"] = symbols_extracted
+    metrics["relationships_extracted"] = relationships_extracted
+    cd_done_at = datetime.now(timezone.utc).isoformat()
+    _stage_update(
+        stages,
+        "file_symbol_indexing",
+        status="partially_completed" if failures else "completed",
+        operation=f"Indexed {files_parsed} file(s), extracted {symbols_extracted} symbol(s)",
+        completed_at=cd_done_at,
+        duration_ms=index_ms,
+        processed=files_parsed,
+        total=max(files_parsed, eligible_files),
+    )
+    _stage_update(
+        stages,
+        "relationship_extraction",
+        status="partially_completed" if failures else "completed",
+        operation=f"Extracted {relationships_extracted} relationship(s)",
+        completed_at=cd_done_at,
+        duration_ms=index_ms,
+        processed=relationships_extracted,
+        total=relationships_extracted,
+    )
+
+    # ── Stage E: Deterministic repository overview (non-blocking w.r.t. LLM) ──
+    stage_e_t0 = time.monotonic()
+    _stage_update(
+        stages,
+        "repository_overview",
+        status="running",
+        operation="Synthesizing architectural overview from indexed symbols and dependencies",
+        started_at=datetime.now(timezone.utc).isoformat(),
+    )
+    await _set_job_progress(job_id, 90.0, stage="finishing", stages=stages, metrics=metrics)
+
+    llm_selection = await resolve_provider_selection()
+    llm_status = llm_selection.to_status_dict()
+    repository_overview = await _synthesize_repository_overview(repo, structure, snapshots, llm_status)
     await _schedule_commit_explanations(repo_id)
+
     async with get_session() as session:
         canonical_commits = (
             await session.execute(
                 select(func.count(Commit.id)).where(Commit.repository_id == repo_id)
             )
         ).scalar() or 0
+        await session.execute(
+            update(Repository)
+            .where(Repository.id == repo_id)
+            .values(
+                sync_state="partially_available" if failures else "ready",
+                sync_error="; ".join(f["error"] for f in failures[:3]) if failures else None,
+            )
+        )
+        await session.commit()
+
+    overview_ms = round((time.monotonic() - stage_e_t0) * 1000)
+    total_duration_ms = round((time.monotonic() - overall_start) * 1000)
+    metrics["overview_ms"] = overview_ms
+    metrics["total_duration_ms"] = total_duration_ms
+    _stage_update(
+        stages,
+        "repository_overview",
+        status="completed",
+        operation="Repository overview generated cleanly",
+        completed_at=datetime.now(timezone.utc).isoformat(),
+        duration_ms=overview_ms,
+        processed=1,
+        total=1,
+    )
+
     result = {
+        "stage": "completed" if not failures else "partial",
+        "stages": stages,
+        "metrics": metrics,
+        "llm_status": llm_status,
+        "repository_overview": repository_overview,
         "branches_discovered": total_branches,
         "branches_processed": len(active_branches),
         "branches_deferred": len(deferred_names),
@@ -929,22 +1498,30 @@ async def handle_initial_ingestion(job_data: dict) -> dict[str, Any]:
         logger.error(
             "initial_ingestion_partial",
             repo_id=repo_id,
+            job_id=job_id,
+            worker_id=worker_id,
             branches=total_branches,
             processed=len(active_branches),
             deferred=len(deferred_names),
             snapshots=len(snapshots),
             failures=len(failures),
+            total_duration_ms=total_duration_ms,
         )
         raise _partial_ingestion_error(result)
 
-    await _set_job_progress(job_id, 100.0, stage="completed")
+    await _set_job_progress(job_id, 100.0, stage="completed", stages=stages, metrics=metrics, extra=result)
     logger.info(
         "initial_ingestion_complete",
         repo_id=repo_id,
+        job_id=job_id,
+        worker_id=worker_id,
         branches=total_branches,
         processed=len(active_branches),
         deferred=len(deferred_names),
         snapshots=len(snapshots),
+        symbols=symbols_extracted,
+        relationships=relationships_extracted,
+        total_duration_ms=total_duration_ms,
     )
     return result
 
@@ -961,6 +1538,28 @@ async def handle_incremental_index(job_data: dict) -> dict[str, Any]:
         url = repo.url
         mirror_path = repo.mirror_path
         default_branch = repo.default_branch
+        active_initial = (
+            await session.execute(
+                select(AnalysisJob.id).where(
+                    AnalysisJob.repository_id == repo_id,
+                    AnalysisJob.job_type == JobType.INITIAL_INGESTION,
+                    AnalysisJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                )
+            )
+        ).scalar_one_or_none()
+
+    if active_initial:
+        logger.info(
+            "incremental_index_waiting_for_initial_ingestion",
+            repo_id=repo_id,
+            job_id=job_data["job_id"],
+            initial_job_id=active_initial,
+        )
+        return {
+            "skipped": True,
+            "reason": "initial_ingestion_active",
+            "initial_job_id": active_initial,
+        }
 
     # Fetch and discovery must be inside the same-branch fence. Otherwise an
     # older job can persist an older ref after a newer job has already linked
