@@ -30,17 +30,17 @@ export interface FileEncoding {
 }
 
 export const FILE_CATEGORY_META: Record<FileCategory, FileEncoding> = {
-  python: { category: "python", label: "Python", badge: "PY", color: "#38bdf8" },
-  typescript: { category: "typescript", label: "TypeScript", badge: "TS", color: "#60a5fa" },
-  component: { category: "component", label: "React / UI", badge: "TSX", color: "#5eead4" },
-  javascript: { category: "javascript", label: "JavaScript", badge: "JS", color: "#fbbf24" },
-  test: { category: "test", label: "Test", badge: "TEST", color: "#84cc16" },
-  config: { category: "config", label: "Config", badge: "CFG", color: "#a78bfa" },
-  data: { category: "data", label: "Data / Schema", badge: "DB", color: "#fb923c" },
-  style: { category: "style", label: "Styles", badge: "CSS", color: "#f472b6" },
-  docs: { category: "docs", label: "Docs", badge: "DOC", color: "#94a3b8" },
-  source: { category: "source", label: "Source", badge: "SRC", color: "#2dd4bf" },
-  other: { category: "other", label: "Other", badge: "FILE", color: "#64748b" },
+  python: { category: "python", label: "Python", badge: "PY", color: "#397EED" },
+  typescript: { category: "typescript", label: "TypeScript", badge: "TS", color: "#075EE8" },
+  component: { category: "component", label: "React / UI", badge: "TSX", color: "#18BDA9" },
+  javascript: { category: "javascript", label: "JavaScript", badge: "JS", color: "#FFAD16" },
+  test: { category: "test", label: "Test", badge: "TEST", color: "#34B965" },
+  config: { category: "config", label: "Config", badge: "CFG", color: "#9462FF" },
+  data: { category: "data", label: "Data / Schema", badge: "DB", color: "#B22020" },
+  style: { category: "style", label: "Styles", badge: "CSS", color: "#ED1B24" },
+  docs: { category: "docs", label: "Docs", badge: "DOC", color: "#87888A" },
+  source: { category: "source", label: "Source", badge: "SRC", color: "#18BDA9" },
+  other: { category: "other", label: "Other", badge: "FILE", color: "#696B6F" },
 };
 
 const CONFIG_BASENAMES = new Set([

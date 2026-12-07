@@ -119,7 +119,7 @@ function makeEdge(
   points: ElkPoint[] | null = null,
   overrides?: { dimmed?: boolean; highlighted?: boolean; accent?: string },
 ): Edge {
-  const color = overrides?.accent ?? EDGE_TYPE_META[edge.relation_type]?.color ?? "#5eead4";
+  const color = overrides?.accent ?? EDGE_TYPE_META[edge.relation_type]?.color ?? "#18BDA9";
   return {
     id: edge.id,
     source: edge.source,
@@ -865,7 +865,7 @@ function ArchitectureGraphInner({
           ...e.data,
           dimmed: !connected,
           highlighted: connected,
-          accent: isIncoming ? "#60a5fa" : isOutgoing ? "#5eead4" : undefined,
+          accent: isIncoming ? NODE_TYPE_META.file.color : isOutgoing ? NODE_TYPE_META.module.color : undefined,
         },
       };
     });
@@ -1335,12 +1335,12 @@ function ArchitectureGraphInner({
             nodeColor={(n) => {
               if (n.type === "moduleBubble") {
                 const d = n.data as ModuleBubbleData;
-                return d?.isExpanded ? "transparent" : d?.color ?? "#34d399";
+                return d?.isExpanded ? "transparent" : d?.color ?? NODE_TYPE_META.module.color;
               }
-              if (n.type === "hub") return "#2dd4bf";
+              if (n.type === "hub") return NODE_TYPE_META.module.color;
               const d = n.data as FileBubbleData;
               if (d?.type !== "file" && d?.type !== "module") {
-                return NODE_TYPE_META[d?.type]?.color ?? "#5eead4";
+                return NODE_TYPE_META[d?.type]?.color ?? NODE_TYPE_META.module.color;
               }
               return classifyFile(d?.file_path, d?.language).color;
             }}

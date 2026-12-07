@@ -173,7 +173,7 @@ export const GraphEdgeComponent = memo(function GraphEdgeComponent({
               <p className="text-[11px] text-slate-700 leading-snug">{explanation}</p>
 
               {(data?.impact_kind || data?.dependency_hop) && (
-                <p className="mt-1 text-[10px] text-amber-300">
+                <p className="mt-1 text-[10px] text-amber-800">
                   {data?.impact_kind === "changed" ? "Touches a changed file" : `Possible downstream impact · ${data?.dependency_hop ?? 2} hop${data?.dependency_hop === 1 ? "" : "s"}`}
                 </p>
               )}

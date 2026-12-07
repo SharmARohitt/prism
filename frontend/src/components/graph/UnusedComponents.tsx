@@ -47,10 +47,10 @@ const CONFIDENCE_FILTERS: Array<{ value: ConfidenceFilter; label: string }> = [
   { value: "low", label: "Low" },
 ];
 
-const CONFIDENCE_STYLES: Record<UsageConfidence, { color: string; label: string }> = {
-  high: { color: "#f87171", label: "High" },
-  medium: { color: "#fbbf24", label: "Medium" },
-  low: { color: "#94a3b8", label: "Low" },
+const CONFIDENCE_STYLES: Record<UsageConfidence, { color: string; background: string; label: string }> = {
+  high: { color: "var(--status-critical)", background: "var(--brand-soft)", label: "High" },
+  medium: { color: "var(--status-warning-ink)", background: "var(--status-warning-bg)", label: "Medium" },
+  low: { color: "var(--status-info)", background: "var(--status-info-bg)", label: "Low" },
 };
 
 const TYPE_ICONS: Record<UsageComponentType, string> = {
@@ -330,7 +330,7 @@ function SummaryChip({
   tone?: "neutral" | "warn" | "strong";
 }) {
   const color =
-    tone === "warn" ? "#fbbf24" : tone === "strong" ? "#f87171" : "#5eead4";
+    tone === "warn" ? "var(--status-warning)" : tone === "strong" ? "var(--status-critical)" : "var(--accent-teal)";
   return (
     <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-black/20 px-3 py-1.5">
       <span style={{ color }}>{icon}</span>
@@ -394,7 +394,7 @@ function FindingRow({
         <td className="px-2 py-2">
           <span
             className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-            style={{ backgroundColor: `${confidence.color}1f`, color: confidence.color }}
+            style={{ backgroundColor: confidence.background, color: confidence.color }}
           >
             {confidence.label}
           </span>

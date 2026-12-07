@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ChevronUp, Info } from "lucide-react";
 import { NODE_TYPE_META, EDGE_TYPE_META, EVIDENCE_META } from "@/lib/graphTypes";
+import { FILE_CATEGORY_META } from "./repoModel";
 
 /**
  * Scrollable, always-accessible legend panel.
@@ -16,20 +17,20 @@ export function GraphLegend() {
       <button
         onClick={() => setOpen(true)}
         title="Show legend"
-        className="flex h-7 w-7 items-center justify-center rounded-full border backdrop-blur-sm transition-colors hover:border-teal-400/40"
-        style={{ backgroundColor: "rgba(255,255,255,0.96)", borderColor: "#CBD5E1" }}
+        className="flex h-7 w-7 items-center justify-center rounded-md border transition-colors hover:border-prism-mint/50"
+        style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-strong)" }}
       >
-        <Info className="h-3.5 w-3.5 text-teal-400" />
+        <Info className="h-3.5 w-3.5 text-prism-mint" />
       </button>
     );
   }
 
   return (
     <div
-      className="rounded-lg border overflow-hidden flex flex-col backdrop-blur-sm"
+      className="rounded-lg border overflow-hidden flex flex-col"
       style={{
-      backgroundColor: "rgba(255,255,255,0.97)",
-      borderColor: "#CBD5E1",
+        backgroundColor: "var(--surface-card)",
+        borderColor: "var(--border-strong)",
         maxHeight: 340,
         width: 176,
         transition: "max-height 0.2s ease",
@@ -39,10 +40,10 @@ export function GraphLegend() {
       <button
         onClick={() => setOpen(false)}
         className="flex items-center justify-between w-full px-3 py-2 text-xs text-slate-700 hover:text-slate-900 transition-colors shrink-0 border-b"
-        style={{ borderColor: "#E2E8F0" }}
+        style={{ borderColor: "var(--border-soft)" }}
       >
         <span className="font-semibold flex items-center gap-1.5">
-          <Info className="h-3 w-3 text-teal-400" />
+          <Info className="h-3 w-3 text-prism-mint" />
           Legend
         </span>
         <ChevronUp className="h-3 w-3" />
@@ -66,20 +67,20 @@ export function GraphLegend() {
           </div>
 
           {/* File Categories */}
-          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-soft)" }}>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
               File Types
             </p>
             <div className="space-y-1">
               {(
                 [
-                  { label: "Python (.py)", color: "#38bdf8" },
-                  { label: "TypeScript (.ts)", color: "#60a5fa" },
-                  { label: "React / UI (.tsx/.jsx)", color: "#5eead4" },
-                  { label: "JavaScript (.js)", color: "#fbbf24" },
-                  { label: "Tests", color: "#84cc16" },
-                  { label: "Config / JSON / YAML", color: "#a78bfa" },
-                  { label: "Database / SQL", color: "#fb923c" },
+                  FILE_CATEGORY_META.python,
+                  FILE_CATEGORY_META.typescript,
+                  FILE_CATEGORY_META.component,
+                  FILE_CATEGORY_META.javascript,
+                  FILE_CATEGORY_META.test,
+                  FILE_CATEGORY_META.config,
+                  FILE_CATEGORY_META.data,
                 ] as const
               ).map((item) => (
                 <div key={item.label} className="flex items-center gap-2">
@@ -94,7 +95,7 @@ export function GraphLegend() {
           </div>
 
           {/* Node Types */}
-          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-soft)" }}>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
               Symbol Types
             </p>
@@ -130,7 +131,7 @@ export function GraphLegend() {
             </div>
           </div>
 
-          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-soft)" }}>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
               Relationship Types
             </p>
@@ -168,7 +169,7 @@ export function GraphLegend() {
             </div>
           </div>
 
-          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-soft)" }}>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
               Evidence Quality
             </p>
@@ -190,7 +191,7 @@ export function GraphLegend() {
             </div>
           </div>
 
-          <div className="border-t pt-2" style={{ borderColor: "#111418" }}>
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-soft)" }}>
             <p className="text-[9px] uppercase tracking-wider text-slate-600 mb-1.5 font-semibold">
               Indicators
             </p>
@@ -206,7 +207,7 @@ export function GraphLegend() {
               <div className="flex items-center gap-2">
                 <div
                   className="w-3 h-3 rounded shrink-0 border border-dashed"
-                  style={{ borderColor: "#475569", backgroundColor: "#0c0f14" }}
+                  style={{ borderColor: "var(--border-strong)", backgroundColor: "var(--surface-muted)" }}
                 />
                 <span className="text-[11px] text-slate-400">Possibly dead code</span>
               </div>

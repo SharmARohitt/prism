@@ -54,13 +54,13 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
           isDimmed ? "opacity-25 saturate-50" : "opacity-100",
         )}
         style={{
-          borderColor: selected ? data.color : `${data.color}55`,
+          borderColor: selected ? "var(--brand-primary)" : `${data.color}55`,
           background: selected
-            ? `radial-gradient(circle at 35% 30%, ${data.color}38, #FFFFFF 75%)`
-            : `radial-gradient(circle at 35% 30%, ${data.color}20, #FFFFFF 78%)`,
+            ? "var(--brand-soft)"
+            : `radial-gradient(circle at 35% 30%, ${data.color}14, #FFFFFF 80%)`,
           boxShadow: selected
-            ? `0 0 0 2px ${data.color}55, 0 18px 38px rgba(15,23,42,0.18)`
-            : `inset 0 1px 0 rgba(255,255,255,0.9), 0 12px 28px rgba(15,23,42,0.12)`,
+            ? "0 0 0 2px rgba(237,27,36,0.14), 0 8px 18px rgba(41,44,49,0.1)"
+            : "0 1px 8px rgba(41,44,49,0.08)",
         }}
       >
         <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
@@ -134,11 +134,13 @@ export const ModuleBubbleNode = memo(function ModuleBubbleNode({
         isDimmed ? "opacity-30 saturate-50" : "opacity-100",
       )}
       style={{
-        borderColor: selected ? data.color : `${data.color}3d`,
-        background: `radial-gradient(120% 100% at 25% 15%, ${data.color}18, rgba(255,255,255,0.86) 68%)`,
+        borderColor: selected ? "var(--brand-primary)" : `${data.color}3d`,
+        background: selected
+          ? "var(--brand-soft)"
+          : `radial-gradient(120% 100% at 25% 15%, ${data.color}10, rgba(255,255,255,0.92) 68%)`,
         boxShadow: selected
-          ? `0 0 0 2px ${data.color}44, inset 0 1px 0 rgba(255,255,255,0.9)`
-          : "inset 0 1px 0 rgba(255,255,255,0.9), 0 14px 36px rgba(15,23,42,0.10)",
+          ? "0 0 0 2px rgba(237,27,36,0.14)"
+          : "0 1px 8px rgba(41,44,49,0.07)",
       }}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />

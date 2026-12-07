@@ -48,15 +48,15 @@ export const FileBubbleNode = memo(function FileBubbleNode({
         )}
         style={{
           borderColor: selected
-            ? accent
+            ? "var(--brand-primary)"
             : data.relationHighlight === "incoming"
-              ? "#60a5fa"
+              ? NODE_TYPE_META.file.color
               : data.relationHighlight === "outgoing"
-                ? "#5eead4"
+                ? NODE_TYPE_META.module.color
                 : `${accent}4d`,
           background: selected
-            ? `linear-gradient(135deg, ${accent}28, #FFFFFF 65%)`
-            : "linear-gradient(135deg, #FFFFFF, #F8FAFC)",
+            ? "var(--brand-soft)"
+            : "var(--surface-card)",
           boxShadow: selected ? `0 0 0 2px ${accent}33, 0 10px 24px rgba(15,23,42,0.14)` : "0 2px 8px rgba(15,23,42,0.10)",
         }}
       >
@@ -100,13 +100,13 @@ export const FileBubbleNode = memo(function FileBubbleNode({
   const enc = classifyFile(data.file_path, data.language);
   const accent = enc.color;
   const ringColor = selected
-    ? accent
+    ? "var(--brand-primary)"
     : data.relationHighlight === "incoming"
-      ? "#60a5fa"
+      ? NODE_TYPE_META.file.color
       : data.relationHighlight === "outgoing"
-        ? "#5eead4"
+        ? NODE_TYPE_META.module.color
         : data.changed
-          ? "#fbbf24"
+          ? "var(--status-warning)"
           : `${accent}66`;
 
   const showDetailsInside = data.diameter >= 74;
@@ -122,15 +122,15 @@ export const FileBubbleNode = memo(function FileBubbleNode({
         borderColor: ringColor,
         borderWidth: selected || data.relationHighlight ? 2 : 1.25,
         background: selected
-          ? `radial-gradient(circle at 32% 28%, ${accent}38, #FFFFFF 75%)`
-          : `radial-gradient(circle at 32% 28%, ${accent}20, #FFFFFF 78%)`,
+          ? "var(--brand-soft)"
+          : `radial-gradient(circle at 32% 28%, ${accent}16, #FFFFFF 78%)`,
         boxShadow: selected
-          ? `0 0 0 3px ${accent}30, 0 12px 26px rgba(15,23,42,0.16)`
+          ? "0 0 0 3px rgba(237,27,36,0.14), 0 8px 18px rgba(41,44,49,0.1)"
           : data.relationHighlight === "incoming"
-            ? "0 0 0 2px rgba(96,165,250,0.28), 0 8px 20px rgba(15,23,42,0.12)"
+            ? "0 0 0 2px rgba(7,94,232,0.18), 0 8px 20px rgba(41,44,49,0.08)"
             : data.relationHighlight === "outgoing"
-              ? "0 0 0 2px rgba(94,234,212,0.28), 0 8px 20px rgba(15,23,42,0.12)"
-              : "0 4px 14px rgba(15,23,42,0.12)",
+              ? "0 0 0 2px rgba(24,189,169,0.18), 0 8px 20px rgba(41,44,49,0.08)"
+              : "0 4px 12px rgba(41,44,49,0.08)",
       }}
     >
       <Handle type="target" position={Position.Left} style={{ background: accent, width: 4, height: 4, border: "none", opacity: 0.7 }} />
@@ -179,11 +179,11 @@ export const FileBubbleNode = memo(function FileBubbleNode({
 
       {/* Hover tooltip */}
       <div
-        className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-56 -translate-x-1/2 rounded-lg border p-2.5 text-left text-[10px] leading-snug text-slate-200 shadow-2xl group-hover:block"
+        className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-56 -translate-x-1/2 rounded-lg border p-2.5 text-left text-[10px] leading-snug text-slate-700 shadow-2xl group-hover:block"
         style={{
-          backgroundColor: "#0a0f15",
-          borderColor: `${accent}55`,
-          boxShadow: "0 12px 28px rgba(0,0,0,0.75)",
+          backgroundColor: "var(--surface-card)",
+          borderColor: "var(--border-strong)",
+          boxShadow: "0 4px 14px rgba(41,44,49,0.14)",
         }}
         role="tooltip"
       >
@@ -199,7 +199,7 @@ export const FileBubbleNode = memo(function FileBubbleNode({
           {data.file_path || data.label}
         </p>
         {data.summary && <p className="mt-1 text-slate-400">{data.summary}</p>}
-        <p className="mt-1 text-[9px] text-teal-400/90">
+        <p className="mt-1 text-[9px] text-teal-700">
           Click to inspect · Double-click for classes &amp; functions
         </p>
       </div>

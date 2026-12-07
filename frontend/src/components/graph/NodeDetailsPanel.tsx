@@ -97,8 +97,8 @@ export function NodeDetailsPanel({
       className="absolute right-0 top-0 h-full w-80 sm:w-96 z-20 flex flex-col border-l overflow-hidden"
       style={{
         backgroundColor: "#FFFFFF",
-        borderColor: "#CBD5E1",
-        boxShadow: "-4px 0 24px rgba(15,23,42,0.12)",
+        borderColor: "var(--border-soft)",
+        boxShadow: "-4px 0 16px rgba(41,44,49,0.08)",
       }}
     >
       {/* Header */}
@@ -162,7 +162,7 @@ export function NodeDetailsPanel({
                 className={cn(
                   "flex-1 py-2 text-xs font-medium capitalize transition-colors",
                   tab === t
-                    ? "text-teal-700 border-b-2 border-teal-500"
+                    ? "text-prism-danger border-b-2 border-prism-mint"
                     : "text-slate-500 hover:text-slate-800",
                 )}
               >
@@ -705,7 +705,7 @@ function EvidenceTab({ details, requestedCommitSha }: { details: NodeDetails; re
               <li
                 key={i}
                 className="text-xs text-slate-400 flex items-start gap-2 border-l-2 pl-2"
-                style={{ borderColor: "#1a1f28" }}
+                style={{ borderColor: "var(--border-soft)" }}
               >
                 <span className="text-teal-600 mt-0.5 shrink-0">●</span>
                 {e}

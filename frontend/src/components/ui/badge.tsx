@@ -8,21 +8,21 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default:
-          "border-prism-mint/25 bg-prism-mint/[0.12] text-prism-mint",
+          "border-red-200 bg-red-50 text-prism-danger",
         secondary:
-          "border-white/10 bg-white/[0.055] text-slate-300",
+          "border-border bg-secondary text-secondary-foreground",
         destructive:
-          "border-red-500/25 bg-red-500/[0.12] text-red-300",
+          "border-red-200 bg-red-50 text-red-800",
         outline:
-          "border-white/15 bg-transparent text-slate-300",
+          "border-border bg-white text-secondary-foreground",
         success:
-          "border-emerald-400/25 bg-emerald-400/[0.12] text-emerald-300",
+          "border-emerald-200 bg-emerald-50 text-emerald-800",
         warning:
-          "border-amber-400/25 bg-amber-400/[0.12] text-amber-300",
+          "border-amber-200 bg-amber-50 text-amber-800",
         error:
-          "border-red-400/25 bg-red-400/[0.12] text-red-300",
+          "border-red-200 bg-red-50 text-red-800",
         info:
-          "border-sky-400/25 bg-sky-400/[0.12] text-sky-300",
+          "border-blue-200 bg-blue-50 text-blue-800",
       },
     },
     defaultVariants: { variant: "default" },

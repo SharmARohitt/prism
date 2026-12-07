@@ -24,14 +24,13 @@ export const GraphHubComponent = memo(function GraphHubComponent({
       <Handle
         type="target"
         position={Position.Top}
-        style={{ background: "#2dd4bf", width: 6, height: 6, border: "none", opacity: 0.8 }}
+        style={{ background: "var(--accent-teal)", width: 6, height: 6, border: "none", opacity: 0.8 }}
       />
       <Handle
         type="source"
         position={Position.Bottom}
-        style={{ background: "#2dd4bf", width: 6, height: 6, border: "none", opacity: 0.8 }}
+        style={{ background: "var(--accent-teal)", width: 6, height: 6, border: "none", opacity: 0.8 }}
       />
-      <span className="prism-hub-pulse pointer-events-none absolute -inset-8 rounded-full bg-teal-400/10 blur-2xl" />
       <div className="relative flex items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-teal-400/15 text-teal-300">
           <Boxes className="h-4 w-4" />

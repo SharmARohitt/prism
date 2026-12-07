@@ -220,15 +220,15 @@ export default function OnboardingPage() {
                 className="relative h-28 w-28 rounded-full p-[3px] transition-all duration-700"
                 style={{
                   background: isFailed
-                    ? `conic-gradient(from -90deg, #f87171 0deg ${pct * 3.6}deg, rgba(255,255,255,0.07) ${
+                    ? `conic-gradient(from -90deg, var(--status-critical) 0deg ${pct * 3.6}deg, var(--surface-muted) ${
                         pct * 3.6
                       }deg 360deg)`
-                    : `conic-gradient(from -90deg, #5eead4 0deg, #38bdf8 ${
+                    : `conic-gradient(from -90deg, var(--brand-primary) 0deg ${
                         pct * 3.6
-                      }deg, rgba(255,255,255,0.07) ${pct * 3.6}deg 360deg)`,
+                      }deg, var(--surface-muted) ${pct * 3.6}deg 360deg)`,
                 }}
               >
-                <div className="grid h-full w-full place-items-center rounded-full bg-[#080c10] text-center">
+                <div className="grid h-full w-full place-items-center rounded-full bg-white text-center">
                   <div>
                     <p className="text-2xl font-semibold tabular-nums leading-none text-slate-50">
                       {pct}%
@@ -307,10 +307,7 @@ export default function OnboardingPage() {
             <span
               aria-hidden
               className="absolute left-[15px] top-4 bottom-4 w-px"
-              style={{
-                background:
-                  "linear-gradient(180deg, rgba(94,234,212,0.4), rgba(56,189,248,0.18), rgba(126,164,177,0.06))",
-              }}
+              style={{ background: "var(--border-strong)" }}
             />
             {steps.map((step, i) => {
               const persisted = step.persisted;
@@ -348,7 +345,7 @@ export default function OnboardingPage() {
                           ? "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-prism-mint/30 bg-prism-mint/[0.12] text-prism-mint"
                           : isStageFailed
                             ? "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-red-400/30 bg-red-400/[0.1] text-red-300"
-                            : "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/[0.09] bg-[#0a0e12] text-slate-500"
+                            : "relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full border border-border bg-white text-slate-500"
                     }
                   >
                     {isDone ? (

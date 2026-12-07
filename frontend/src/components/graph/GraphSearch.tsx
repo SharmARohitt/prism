@@ -112,7 +112,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
         className="flex items-center gap-2 rounded-md border px-3 py-1.5 transition-colors"
         style={{
           backgroundColor: "#FFFFFF",
-          borderColor: open ? "#5eead4" : "#CBD5E1",
+          borderColor: open ? "var(--brand-primary)" : "var(--border-strong)",
           width: 240,
         }}
       >
@@ -156,7 +156,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
               <button
                 key={r.node_id}
                 onMouseDown={() => handleSelect(r.node_id)}
-                className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-white/5 transition-colors text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-slate-50"
               >
                 <span
                   className="text-[10px] w-5 h-5 flex items-center justify-center rounded shrink-0"
@@ -196,7 +196,7 @@ export function GraphSearch({ repoId, onSelect, branch, commitSha, disabled = fa
 
       {open && query.trim().length >= 2 && error && (
         <div
-          className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border border-amber-400/20 px-3 py-2 text-xs leading-relaxed text-amber-300"
+          className="absolute top-full mt-1 left-0 w-full z-50 rounded-md border border-amber-200 px-3 py-2 text-xs leading-relaxed text-amber-800"
           style={{ backgroundColor: "#FFFFFF", borderColor: "#CBD5E1" }}
         >
           Search is unavailable: {error}

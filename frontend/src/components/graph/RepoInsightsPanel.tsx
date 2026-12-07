@@ -218,7 +218,7 @@ export function RepoInsightsPanel({
                 id: f.id,
                 label: f.file_path || f.label,
                 metric: `${f.incoming_count} in · ${f.outgoing_count} out`,
-                color: "#60a5fa",
+                color: "var(--accent-blue)",
                 security: f.is_security_sensitive,
                 onClick: onSelectFile ? () => onSelectFile(f.id) : undefined,
               }))}
@@ -230,7 +230,7 @@ export function RepoInsightsPanel({
                 id: f.id,
                 label: f.file_path || f.label,
                 metric: `${f.symbol_count} symbols`,
-                color: "#5eead4",
+                color: "var(--accent-teal)",
                 security: f.is_security_sensitive,
                 onClick: onSelectFile ? () => onSelectFile(f.id) : undefined,
               }))}

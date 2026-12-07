@@ -4,20 +4,20 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-[background-color,border-color,color,box-shadow,transform,filter] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-prism-mint/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07090c] active:scale-[0.985] disabled:pointer-events-none disabled:opacity-45",
+  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-prism-mint/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
         default:
-          "bg-[linear-gradient(118deg,#8df5e1_0%,#5eead4_46%,#38bdf8_100%)] text-[#04211e] font-semibold shadow-[0_10px_26px_-14px_rgba(94,234,212,0.85)] hover:brightness-[1.08] hover:shadow-[0_14px_32px_-14px_rgba(94,234,212,0.85)]",
+          "bg-primary text-primary-foreground font-semibold shadow-sm hover:bg-prism-danger",
         destructive:
           "bg-destructive text-destructive-foreground shadow-[0_10px_26px_-16px_rgba(248,113,113,0.8)] hover:bg-destructive/90",
         outline:
-          "border border-white/10 bg-white/[0.02] text-slate-200 hover:border-prism-mint/40 hover:bg-prism-mint/[0.07] hover:text-white",
+          "border border-border bg-white text-foreground hover:border-prism-mint/40 hover:bg-red-50",
         secondary:
-          "border border-white/10 bg-white/[0.05] text-slate-200 hover:border-white/20 hover:bg-white/[0.08]",
+          "border border-border bg-secondary text-secondary-foreground hover:border-prism-border hover:bg-slate-100",
         ghost:
-          "text-slate-300 hover:bg-white/[0.06] hover:text-white",
+          "text-secondary-foreground hover:bg-secondary hover:text-foreground",
         link: "text-prism-mint underline-offset-4 hover:underline",
       },
       size: {

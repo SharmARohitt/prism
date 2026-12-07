@@ -28,7 +28,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type HealthResponse, type Repository } from "@/lib/api";
 import { PrismIcon } from "@/components/icons";
-import PrismShowcase from "@/components/PrismShowcase";
 import styles from "./page.module.css";
 import { cn } from "@/lib/utils";
 
@@ -91,8 +90,8 @@ function BranchRow({
       className={cn(
         "group relative w-full flex items-center gap-3 rounded-md px-3 py-2.5 text-left transition-all duration-150 cursor-pointer border",
         selected
-          ? "border-teal-500/60 bg-teal-500/8 shadow-[0_0_0_1px_rgba(94,234,212,0.2)]"
-          : "border-transparent hover:border-slate-700 bg-transparent hover:bg-white/[0.03]",
+          ? "border-red-300 bg-red-50 shadow-sm"
+          : "border-transparent hover:border-slate-300 bg-transparent hover:bg-slate-50",
       )}
       aria-pressed={selected}
     >
@@ -101,12 +100,12 @@ function BranchRow({
         className={cn(
           "shrink-0 w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-all",
           selected
-            ? "border-teal-400 bg-teal-400"
-            : "border-slate-600 group-hover:border-slate-400",
+            ? "border-prism-mint bg-prism-mint"
+            : "border-slate-300 group-hover:border-slate-500",
         )}
       >
         {selected && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#07090c]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-white" />
         )}
       </span>
 
@@ -115,7 +114,7 @@ function BranchRow({
         <span
           className={cn(
             "text-sm font-medium truncate block leading-snug",
-            selected ? "text-teal-300" : "text-slate-300 group-hover:text-slate-100",
+            selected ? "text-prism-danger" : "text-slate-700 group-hover:text-slate-900",
           )}
         >
           {branch.name}
@@ -128,7 +127,7 @@ function BranchRow({
       {/* Badges */}
       <div className="flex items-center gap-1.5 shrink-0">
         {branch.is_default && (
-          <span className="text-[9px] font-semibold uppercase tracking-widest px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-400 border border-teal-500/25">
+          <span className="text-[9px] font-semibold uppercase tracking-widest px-1.5 py-0.5 rounded bg-red-50 text-prism-danger border border-red-200">
             default
           </span>
         )}
@@ -147,13 +146,13 @@ function RepoPreviewCard({ info }: { info: InspectResult }) {
   return (
     <div
       className="rounded-lg border px-4 py-3 mb-4 flex items-start gap-3"
-      style={{ borderColor: "rgba(94,234,212,0.18)", backgroundColor: "rgba(10,20,28,0.9)" }}
+      style={{ borderColor: "var(--border-soft)", backgroundColor: "var(--surface-card)" }}
     >
       <div
         className="shrink-0 w-9 h-9 rounded-md flex items-center justify-center mt-0.5"
-        style={{ backgroundColor: "rgba(94,234,212,0.1)", border: "1px solid rgba(94,234,212,0.2)" }}
+        style={{ backgroundColor: "var(--brand-soft)", border: "1px solid var(--brand-light)" }}
       >
-        <Github className="h-4 w-4" style={{ color: "#5eead4" }} />
+        <Github className="h-4 w-4" style={{ color: "var(--brand-primary)" }} />
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
@@ -178,7 +177,7 @@ function RepoPreviewCard({ info }: { info: InspectResult }) {
           </p>
         )}
         {info.already_connected && (
-          <span className="inline-flex items-center gap-1 text-[10px] text-teal-400 mt-1">
+          <span className="inline-flex items-center gap-1 text-[10px] text-prism-success mt-1">
             <CheckCircle2 className="h-3 w-3" />
             Already connected — will re-sync
           </span>
@@ -372,10 +371,7 @@ export default function LandingPage() {
               <ArrowDownRight aria-hidden="true" />
             </a>
           </div>
-
-          <div className={styles.visual} aria-hidden="true">
-            <PrismShowcase />
-          </div>
+          <RepositoryFlowIllustration />
         </section>
 
         {/* ── Connect section ─────────────────────────────────── */}
@@ -387,7 +383,7 @@ export default function LandingPage() {
           <div className={styles.connectHeading}>
             <span className={styles.sectionIndex}>01 / CONNECT</span>
             <h2 id="connect-heading">Start with a repository.</h2>
-            <p className="text-xs mt-2 leading-relaxed" style={{ color: "#7a9098", maxWidth: 220 }}>
+            <p className="text-xs mt-2 leading-relaxed" style={{ color: "var(--text-secondary)", maxWidth: 360 }}>
               Paste any GitHub URL. Branches are detected automatically — pick the one you want to analyse.
             </p>
           </div>
@@ -460,7 +456,7 @@ export default function LandingPage() {
             {inspectError && (
               <p
                 className="mt-2 text-xs flex items-center gap-1.5"
-                style={{ color: "#fb923c" }}
+                style={{ color: "var(--status-warning)" }}
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 {inspectError}
@@ -477,17 +473,17 @@ export default function LandingPage() {
                 <div
                   className="rounded-lg border overflow-hidden"
                   style={{
-                    borderColor: "rgba(50,70,88,0.6)",
-                    backgroundColor: "rgba(8,14,20,0.95)",
+                    borderColor: "var(--border-soft)",
+                    backgroundColor: "var(--surface-card)",
                   }}
                 >
                   {/* Header */}
                   <div
                     className="flex items-center justify-between px-3 py-2 border-b"
-                    style={{ borderColor: "rgba(50,70,88,0.5)" }}
+                    style={{ borderColor: "var(--border-soft)" }}
                   >
                     <div className="flex items-center gap-2">
-                      <Layers className="h-3.5 w-3.5" style={{ color: "#5eead4" }} />
+                      <Layers className="h-3.5 w-3.5" style={{ color: "var(--brand-primary)" }} />
                       <span className="text-xs font-semibold text-slate-300">
                         Select branch to analyse
                       </span>
@@ -539,7 +535,7 @@ export default function LandingPage() {
                   </Button>
 
                   {connectError && (
-                    <p className="mt-2 text-xs flex items-center gap-1.5" style={{ color: "#f87171" }}>
+                    <p className="mt-2 text-xs flex items-center gap-1.5" style={{ color: "var(--status-critical)" }}>
                       <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                       {connectError}
                     </p>
@@ -755,6 +751,76 @@ function FeatureItem({
       </div>
       <h3>{title}</h3>
       <p>{description}</p>
+    </div>
+  );
+}
+
+function RepositoryFlowIllustration() {
+  return (
+    <div className={styles.visual} aria-label="Illustrative repository structure and impact">
+      <svg
+        className={styles.flowDiagram}
+        viewBox="0 0 520 230"
+        role="img"
+        aria-labelledby="repo-flow-title repo-flow-description"
+      >
+        <title id="repo-flow-title">Repository structure at a glance</title>
+        <desc id="repo-flow-description">
+          A repository branches into modules and connected functions, followed by a sample impact summary.
+        </desc>
+
+        <text className={styles.flowColumnLabel} x="20" y="16">REPOSITORY</text>
+        <text className={styles.flowColumnLabel} x="190" y="16">MODULES</text>
+        <text className={styles.flowColumnLabel} x="366" y="16">FUNCTIONS</text>
+
+        <path className={styles.flowPath} d="M152 127 C170 127 173 82 190 82" />
+        <path className={styles.flowPath} d="M152 127 C170 127 173 173 190 173" />
+        <path className={styles.flowPath} d="M320 82 C341 82 345 54 366 54" />
+        <path className={styles.flowPath} d="M320 82 C341 82 345 125 366 125" />
+        <path className={styles.flowPath} d="M320 173 C341 173 345 125 366 125" />
+        <path className={`${styles.flowPath} ${styles.flowPathActive}`} d="M320 173 C341 173 345 196 366 196" />
+
+        <rect className={styles.flowNode} x="20" y="92" width="132" height="70" rx="8" />
+        <rect className={styles.flowRepoIcon} x="32" y="108" width="38" height="38" rx="7" />
+        <path className={styles.flowRepoGlyph} d="M42 119h18v16H42z M46 115h10v4H46z M47 123h8 M47 127h8" />
+        <text className={styles.flowNodeTitle} x="80" y="120">Repository</text>
+        <text className={styles.flowNodeMeta} x="80" y="137">selected branch</text>
+
+        <rect className={styles.flowNode} x="190" y="52" width="130" height="60" rx="8" />
+        <rect className={styles.flowModuleIcon} x="202" y="65" width="30" height="30" rx="6" />
+        <path className={styles.flowModuleGlyph} d="M210 73h14v14h-14z M214 69h6v4h-6z M214 78h6" />
+        <text className={styles.flowNodeTitle} x="241" y="78">Web module</text>
+        <text className={styles.flowNodeMeta} x="241" y="94">routes · views</text>
+
+        <rect className={styles.flowNode} x="190" y="143" width="130" height="60" rx="8" />
+        <rect className={styles.flowModuleIconAlt} x="202" y="156" width="30" height="30" rx="6" />
+        <path className={styles.flowModuleGlyphAlt} d="M217 162v16 M210 166l7-4 7 4 M210 174l7 4 7-4" />
+        <text className={styles.flowNodeTitle} x="241" y="169">Security</text>
+        <text className={styles.flowNodeMeta} x="241" y="185">policy · review</text>
+
+        <rect className={styles.flowNode} x="366" y="28" width="134" height="52" rx="8" />
+        <circle className={styles.flowFunctionMark} cx="382" cy="54" r="8" />
+        <text className={styles.flowFunctionGlyph} x="382" y="58">ƒ</text>
+        <text className={styles.flowFunctionName} x="397" y="58">reviewDiff()</text>
+
+        <rect className={styles.flowNode} x="366" y="99" width="134" height="52" rx="8" />
+        <circle className={styles.flowFunctionMarkBlue} cx="382" cy="125" r="8" />
+        <text className={styles.flowFunctionGlyph} x="382" y="129">ƒ</text>
+        <text className={styles.flowFunctionName} x="397" y="129">traceImpact()</text>
+
+        <rect className={styles.flowNode} x="366" y="170" width="134" height="52" rx="8" />
+        <circle className={styles.flowFunctionMarkPurple} cx="382" cy="196" r="8" />
+        <text className={styles.flowFunctionGlyph} x="382" y="200">ƒ</text>
+        <text className={styles.flowFunctionName} x="397" y="200">checkPolicy()</text>
+      </svg>
+
+      <aside className={styles.insightCard} aria-label="Sample impact insight">
+        <span className={styles.insightIcon}><ShieldCheck aria-hidden="true" /></span>
+        <div className={styles.insightCopy}>
+          <span className={styles.insightLabel}>SAMPLE IMPACT</span>
+          <p>3 files changed · 2 dependencies affected · 1 security review needed</p>
+        </div>
+      </aside>
     </div>
   );
 }

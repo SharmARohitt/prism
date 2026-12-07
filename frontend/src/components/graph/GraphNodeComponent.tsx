@@ -21,19 +21,19 @@ export function nodeAccent(node: ArchGraphNode, fallback: string): string {
 }
 
 const CLUSTER_COLORS = [
-  "#5eead4",
-  "#60a5fa",
-  "#c084fc",
-  "#fbbf24",
-  "#f472b6",
-  "#34d399",
-  "#fb923c",
-  "#a3e635",
+  NODE_TYPE_META.module.color,
+  NODE_TYPE_META.file.color,
+  NODE_TYPE_META.class.color,
+  NODE_TYPE_META.interface.color,
+  NODE_TYPE_META.endpoint.color,
+  NODE_TYPE_META.test.color,
+  NODE_TYPE_META.service.color,
+  NODE_TYPE_META.config.color,
 ];
 
 const accentCache = new Map<string, string>();
 
-export function moduleAccent(module: string, fallback = "#5eead4"): string {
+export function moduleAccent(module: string, fallback = NODE_TYPE_META.module.color): string {
   if (!module) return fallback;
   const cached = accentCache.get(module);
   if (cached) return cached;
@@ -70,23 +70,23 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
       className={cn(
         "group relative flex h-full w-full flex-col justify-center gap-1 rounded-xl border px-2.5 py-2",
         "select-none transition-all duration-200",
-        selected ? "shadow-[0_0_0_2px_rgba(94,234,212,0.25),0_12px_32px_rgba(0,0,0,0.65)]" : "",
+        selected ? "shadow-[0_0_0_2px_rgba(237,27,36,0.12),0_4px_12px_rgba(41,44,49,0.12)]" : "",
         isDimmed ? "opacity-20 saturate-50" : "opacity-100",
         isDead ? "hover:opacity-60" : "",
       )}
       style={{
         borderColor: selected
-          ? accent
+          ? "var(--brand-primary)"
           : isDead
-            ? "#3b4757"
+            ? "var(--border-strong)"
             : `${accent}4d`,
         borderStyle: isDead ? "dashed" : "solid",
         background: selected
-          ? `linear-gradient(135deg, ${accent}26, #0b1017 55%)`
+          ? "var(--brand-soft)"
           : isHub
-            ? `linear-gradient(135deg, ${accent}14, #0b1017 60%)`
-            : "linear-gradient(135deg, rgba(16,22,30,0.96), rgba(9,13,19,0.96))",
-        boxShadow: selected ? undefined : "0 2px 10px rgba(0,0,0,0.35)",
+            ? `linear-gradient(135deg, ${accent}12, #ffffff 70%)`
+            : "var(--surface-card)",
+        boxShadow: selected ? undefined : "0 2px 8px rgba(41,44,49,0.08)",
       }}
     >
       <Handle
@@ -115,7 +115,7 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
         </span>
         <span
           className="truncate text-[12px] font-semibold leading-tight"
-          style={{ color: selected ? "#f8fafc" : "#dbe4ee" }}
+          style={{ color: "var(--text-primary)" }}
           title={data.qualified_name || data.label}
         >
           {data.label}
@@ -143,7 +143,7 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
       {data.is_security_sensitive && (
         <span
           className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full text-[8px] font-bold text-white"
-          style={{ backgroundColor: "#fb7185" }}
+          style={{ backgroundColor: "var(--status-critical)" }}
           title="Security-sensitive component"
         >
           !
@@ -156,13 +156,13 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
         <div
           className={cn(
             "pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-56 -translate-x-1/2",
-            "rounded-lg border p-2 text-[10px] leading-snug text-slate-200 shadow-xl",
+            "rounded-lg border p-2 text-[10px] leading-snug text-slate-700 shadow-xl",
             "group-hover:block",
           )}
           style={{
-            backgroundColor: "#0c1016",
-            borderColor: `${accent}55`,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.7)",
+            backgroundColor: "var(--surface-card)",
+            borderColor: "var(--border-strong)",
+            boxShadow: "0 4px 14px rgba(41,44,49,0.14)",
           }}
           role="tooltip"
         >
@@ -173,7 +173,7 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
             What is this?
           </span>
           {summary}
-          <span className="mt-1 block text-[9px] text-slate-500">
+          <span           className="mt-1 block text-[9px] text-slate-500">
             Click for full details
           </span>
         </div>
@@ -181,7 +181,7 @@ export const GraphNodeComponent = memo(function GraphNodeComponent({
       {data.changed && (
         <span
           className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full"
-          style={{ backgroundColor: "#fbbf24" }}
+          style={{ backgroundColor: "var(--status-warning)" }}
           title="Recently changed"
         />
       )}

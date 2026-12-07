@@ -3,8 +3,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * Shared hero header for inner pages. Keeps every screen feeling like the
- * same product: mono eyebrow, soft gradient title, plain-English subtitle,
- * meta chips and actions on one glass panel.
+ * same product: compact eyebrow, clear title, plain-English subtitle,
+ * meta chips and actions on one shared panel.
  */
 export function PageHeader({
   eyebrow,
@@ -30,8 +30,7 @@ export function PageHeader({
               <span
                 className="h-px w-4 shrink-0"
                 style={{
-                  background: "linear-gradient(90deg, #5eead4, transparent)",
-                  boxShadow: "0 0 8px rgba(94,234,212,0.6)",
+                  background: "var(--brand-primary)",
                 }}
               />
               {eyebrow}

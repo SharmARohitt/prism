@@ -26,7 +26,6 @@ function DigestHeading({ children }: { children: React.ReactNode }) {
     <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-prism-text-muted">
       <span
         className="h-1 w-1 rounded-full bg-prism-mint"
-        style={{ boxShadow: "0 0 7px rgba(94,234,212,0.85)" }}
       />
       {children}
     </h3>
