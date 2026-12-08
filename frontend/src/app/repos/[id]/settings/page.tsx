@@ -43,7 +43,7 @@ export default function SettingsPage() {
       <PageHeader
         eyebrow={`Repository · ${repoId.slice(0, 8)}`}
         title="Settings & integrations"
-        description="Configure the language model, scanners, and review rules that decide how PRISM explains and checks this project."
+        description="Configure the language model, scanners, and review rules that decide how CommitSense explains and checks this project."
       />
 
       {/* LLM Configuration */}
@@ -75,7 +75,7 @@ export default function SettingsPage() {
           </div>
           {!settings.llm.is_available && (
             <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.05] px-3 py-2 text-xs leading-relaxed text-amber-200/90">
-              Ollama is not running or the model is not installed. PRISM will use deterministic
+              Ollama is not running or the model is not installed. CommitSense will use deterministic
               fallback analysis without natural-language explanations.
             </p>
           )}

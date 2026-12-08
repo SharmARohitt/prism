@@ -20,7 +20,7 @@ export default function PRISMFlowchart() {
       <div className="max-w-6xl mx-auto">
         {/* Title */}
         <div className="text-center mb-16">
-          <h2 className="text-4xl font-bold text-prism-forest mb-3">How PRISM Works</h2>
+          <h2 className="text-4xl font-bold text-prism-forest mb-3">How CommitSense Works</h2>
           <p className="text-lg text-prism-text-muted">
             From repository to insights — a complete intelligence pipeline
           </p>

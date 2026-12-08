@@ -27,7 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type HealthResponse, type Repository } from "@/lib/api";
-import { PrismIcon } from "@/components/icons";
+import { CommitSenseBrand } from "@/components/CommitSenseBrand";
 import styles from "./page.module.css";
 import { cn } from "@/lib/utils";
 
@@ -364,8 +364,7 @@ export default function LandingPage() {
         <section className={styles.hero} aria-labelledby="home-heading">
           <div className={styles.heroCopy}>
             <div className={styles.identity}>
-              <PrismIcon className={styles.brandIcon} aria-hidden="true" />
-              <span>PRISM</span>
+              <CommitSenseBrand size="small" />
               <span className={styles.identityDivider} />
               <span className={styles.identityDescriptor}>REPOSITORY INTELLIGENCE</span>
             </div>
@@ -715,8 +714,7 @@ export default function LandingPage() {
 
         <footer className={styles.footer}>
           <div className={styles.footerBrand}>
-            <PrismIcon aria-hidden="true" />
-            <span>PRISM</span>
+            <CommitSenseBrand size="compact" />
           </div>
           <span>UNDERSTAND THE CHANGE. EXPLAIN THE RISK. PROVE THE REVIEW.</span>
         </footer>

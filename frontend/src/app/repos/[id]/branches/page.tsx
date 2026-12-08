@@ -183,7 +183,7 @@ export default function BranchesPage() {
         />
         <RoleCard
           title="Production branch"
-          description="Only set this when the deployed branch is known. PRISM never guesses from a branch name."
+          description="Only set this when the deployed branch is known. CommitSense never guesses from a branch name."
           value={productionBranch}
           saved={repo?.production_branch ?? ""}
           branches={usableBranches}

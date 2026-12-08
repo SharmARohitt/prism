@@ -8,10 +8,10 @@ import {
   LayoutDashboard,
   Network,
   Settings2,
-  ShieldCheck,
   Waypoints,
 } from "lucide-react";
 import { BranchSelector } from "./BranchSelector";
+import { CommitSenseBrand } from "./CommitSenseBrand";
 import { useRepository } from "./RepositoryContext";
 
 export function Navbar() {
@@ -24,14 +24,8 @@ export function Navbar() {
   return (
     <nav className="sticky top-0 z-50 border-b border-[var(--border-soft)] bg-white">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 md:min-h-16 md:flex-nowrap md:py-0">
-        <Link href="/" className="group flex shrink-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--brand-primary)]">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--brand-primary)] text-white transition-colors group-hover:bg-[var(--brand-deep)]">
-            <ShieldCheck className="h-[18px] w-[18px]" />
-          </span>
-          <span className="flex flex-col leading-none">
-            <span className="text-[13px] font-bold tracking-[0.16em] text-[var(--text-primary)]">PRISM</span>
-            <span className="mt-1 text-[8px] tracking-[0.13em] text-[var(--text-muted)]">REPO INTELLIGENCE</span>
-          </span>
+        <Link href="/" aria-label="CommitSense home" className="flex shrink-0 items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--brand-primary)]">
+          <CommitSenseBrand size="medium" />
         </Link>
 
         {repoId && (

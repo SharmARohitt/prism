@@ -271,7 +271,7 @@ export default function RepositoryDashboard() {
                 <span className="font-mono text-[9px] text-slate-600">persistent</span>
               </div>
               <p className="mt-3 text-[28px] font-semibold leading-none tabular-nums text-slate-50">{overview.storage.mirror_bytes === null ? "Measuring…" : formatBytes(overview.storage.mirror_bytes)}</p>
-              <p className="mt-2 text-[11px] text-slate-500">History and Git objects stored by PRISM</p>
+              <p className="mt-2 text-[11px] text-slate-500">History and Git objects stored by CommitSense</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-[10px] text-slate-500" aria-live="polite">
@@ -279,7 +279,7 @@ export default function RepositoryDashboard() {
               {overview.storage.status === "ready" ? <CheckCircle2 className="h-3 w-3 text-emerald-300" /> : overview.storage.status === "stale" ? <AlertTriangle className="h-3 w-3 text-amber-300" /> : <Clock3 className="h-3 w-3 text-sky-300" />}
               {overview.storage.status === "ready" ? "Ready for this snapshot. Opening the dashboard reuses these cached sizes." : overview.storage.status === "stale" ? "The branch head moved. Fresh source size appears after snapshot analysis completes." : "Sizes are measured in the background; opening the dashboard does not rescan disk."}
             </span>
-            <span>Local PRISM storage, not a provider size estimate.</span>
+            <span>Local CommitSense storage, not a provider size estimate.</span>
           </div>
         </CardContent>
       </Card>

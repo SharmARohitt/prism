@@ -238,7 +238,7 @@ export default function PrismDiagram() {
       ctx.letterSpacing = "0.18em";
       ctx.fillStyle = "rgba(160,190,200,0.5)";
       ctx.textAlign = "center";
-      ctx.fillText("PRISM", prismCx - prismW * 0.06, prismCy + prismH * 0.14);
+      ctx.fillText("CommitSense", prismCx - prismW * 0.06, prismCy + prismH * 0.14);
       ctx.restore();
 
       // ── Corner decorations ───────────────────────────────────

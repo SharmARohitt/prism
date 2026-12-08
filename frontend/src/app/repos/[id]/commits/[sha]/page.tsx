@@ -48,7 +48,7 @@ export default function CommitDetailPage() {
   const router = useRouter();
   const repoId = params.id as string;
   const sha = params.sha as string;
-  const { selectedBranch } = useRepository();
+  const { repo, selectedBranch } = useRepository();
   const branch = selectedBranch ?? undefined;
   const requestedFile = searchParams.get("file");
   const requestedStart = searchParams.get("start");
@@ -256,9 +256,21 @@ export default function CommitDetailPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
-      <Button variant="ghost" size="sm" className="-ml-2 text-prism-text-muted" onClick={() => router.push(timelineHref)}>
-        <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />Back to timeline
-      </Button>
+      <nav aria-label="Commit navigation" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-prism-text-muted" onClick={() => router.push(timelineHref)}>
+          <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />Back to Timeline
+        </Button>
+        <div className="flex min-w-0 basis-full flex-1 items-center gap-2 overflow-hidden text-xs text-prism-text-muted sm:basis-auto">
+          <span aria-hidden="true" className="shrink-0 text-slate-600">/</span>
+          <span className="max-w-[28vw] truncate font-medium text-slate-300 sm:max-w-[220px]" title={repo?.full_name ?? "Repository"}>
+            {repo?.full_name ?? "Repository"}
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-slate-600">/</span>
+          <span className="min-w-0 truncate text-slate-400" title={commit.message}>
+            {commit.message_headline || "Commit detail"}
+          </span>
+        </div>
+      </nav>
 
       <PageHeader
         eyebrow="Commit intelligence"
@@ -394,7 +406,7 @@ export default function CommitDetailPage() {
                   <StringList title="Limitations" items={reviewLimitations} />
                 </>
               ) : (
-                <p className="text-sm leading-relaxed text-prism-text-muted">No persisted security-review record is attached to this commit. PRISM provides static review context, not a vulnerability guarantee or an approval decision.</p>
+                <p className="text-sm leading-relaxed text-prism-text-muted">No persisted security-review record is attached to this commit. CommitSense provides static review context, not a vulnerability guarantee or an approval decision.</p>
               )}
             </CardContent>
           </Card>

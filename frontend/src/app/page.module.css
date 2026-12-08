@@ -60,13 +60,6 @@
   letter-spacing: 0.18em;
 }
 
-.brandIcon {
-  width: 23px;
-  height: 23px;
-  color: var(--home-mint);
-  stroke-width: 1.8;
-}
-
 .identityDivider {
   width: 1px;
   height: 14px;
@@ -837,12 +830,6 @@
   color: #292C31;
   font-size: 10px;
   font-weight: 700;
-}
-
-.footerBrand svg {
-  width: 15px;
-  height: 15px;
-  color: var(--home-mint);
 }
 
 @keyframes headline-flow {

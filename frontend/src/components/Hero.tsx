@@ -35,7 +35,7 @@ export default function Hero() {
             </span>
           </h1>
           <p className="text-lg sm:text-xl max-w-2xl mx-auto leading-relaxed" style={{ color: "var(--prism-text-secondary)" }}>
-            PRISM creates persistent understanding of your repository. Explain security risks. Prove your reviews with
+            CommitSense creates persistent understanding of your repository. Explain security risks. Prove your reviews with
             real code evidence.
           </p>
         </div>

@@ -170,7 +170,7 @@ export default function OnboardingPage() {
                   ? status?.worker_ready === false
                     ? "Background worker is unavailable or paused — retry once the worker service is healthy."
                     : status?.indexing_summary || "Queued for a worker to pick this up. This page updates automatically."
-                  : status?.indexing_summary || "PRISM is reading the repository and building its map. This page updates automatically."
+                  : status?.indexing_summary || "CommitSense is reading the repository and building its map. This page updates automatically."
         }
         meta={
           <>
@@ -296,7 +296,7 @@ export default function OnboardingPage() {
       <Card className="prism-reveal" style={{ "--reveal-delay": "90ms" } as React.CSSProperties}>
         <CardHeader className="pb-3">
           <div className="flex items-center justify-between gap-3">
-            <CardTitle>What PRISM is doing</CardTitle>
+            <CardTitle>What CommitSense is doing</CardTitle>
             <span className="prism-eyebrow">
               {steps.filter((s) => s.done).length} of {steps.length} done
             </span>

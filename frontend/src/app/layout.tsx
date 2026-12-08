@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "PRISM — Persistent Repository Intelligence & Security Mapping",
+  title: "CommitSense",
+  applicationName: "CommitSense",
   description: "Understand the change. Explain the risk. Prove the review.",
 };
 

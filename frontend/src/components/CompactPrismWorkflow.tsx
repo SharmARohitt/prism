@@ -34,7 +34,7 @@ export default function CompactPrismWorkflow() {
               
               {/* Center circle */}
               <div className="absolute inset-2 rounded-full bg-gradient-to-br from-black to-black/80 flex items-center justify-center">
-                <span className="text-white font-bold text-xs">PRISM</span>
+                <span className="text-white font-bold text-xs">CommitSense</span>
               </div>
             </div>
           </div>
