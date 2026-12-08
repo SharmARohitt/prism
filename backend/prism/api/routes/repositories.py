@@ -29,6 +29,8 @@ from prism.core.explainer import (
 from prism.core.git_mirror import GitMirror, safe_repo_url
 from prism.core.indexer import CODE_LANGUAGES, CodeIndexer, detect_language
 from prism.core.security import validate_repo_url
+from prism.integrations.bitbucket import BitbucketDataCenterClient, get_bitbucket_client
+from prism.integrations.bitbucket_config import match_data_center_instance
 from prism.core.workspaces import EphemeralWorkspaceManager, directory_size_bytes
 from prism.database import get_db
 from prism.logging_config import get_logger
@@ -52,6 +54,7 @@ from prism.models import (
     PullRequest,
     Relationship,
     Repository,
+    RepoProvider,
     ReviewReport,
     ScannerResult,
     Symbol,
@@ -112,9 +115,16 @@ async def inspect_repository_url(
 
     provider = validation.provider
     full_name = validation.full_name
+    data_center_instance = (
+        match_data_center_instance(url) if provider == "bitbucket" else None
+    )
     result: dict = {
         "url": url,
         "provider": provider,
+        "deployment_type": (
+            "data_center" if data_center_instance else
+            "cloud" if provider == "bitbucket" else None
+        ),
         "full_name": full_name,
         "name": full_name.split("/")[-1] if "/" in full_name else full_name,
         "description": None,
@@ -185,6 +195,41 @@ async def inspect_repository_url(
 
         except Exception as e:
             result["fetch_error"] = f"Could not reach GitHub API: {e}"
+
+    if provider == "bitbucket" and "/" in full_name:
+        try:
+            bitbucket = get_bitbucket_client(url, full_name)
+            if isinstance(bitbucket, BitbucketDataCenterClient) and not bitbucket.is_configured:
+                result["fetch_error"] = (
+                    "No access token is configured for this Bitbucket Data Center instance."
+                )
+            else:
+                metadata = await bitbucket.get_repository(full_name)
+                if metadata:
+                    result.update({
+                        "name": metadata.name,
+                        "description": metadata.description,
+                        "default_branch": metadata.default_branch,
+                        "language": metadata.language,
+                        "is_public": not metadata.is_private,
+                    })
+                    branches = await bitbucket.list_branches(full_name)
+                    result["branches"] = [
+                        {
+                            "name": branch.name,
+                            "sha": branch.sha[:12],
+                            "is_default": branch.is_default,
+                            "protected": branch.protected,
+                        }
+                        for branch in branches
+                    ]
+                else:
+                    result["fetch_error"] = (
+                        "Bitbucket could not read this repository. For private repositories, "
+                        "configure a deployment-managed token with repository read access."
+                    )
+        except (ValueError, RuntimeError) as exc:
+            result["fetch_error"] = str(exc)
 
     # Check if already connected
     # We import here to avoid circular imports at module level
@@ -351,12 +396,37 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
         raise HTTPException(status_code=400, detail=validation.error)
     repo_url = safe_repo_url(raw_url)
 
+    provider = req.provider or validation.provider
+    if provider != validation.provider:
+        raise HTTPException(
+            status_code=400,
+            detail="The selected provider does not match the repository URL.",
+        )
+    connection_id = None
+    if provider == "bitbucket":
+        instance = match_data_center_instance(raw_url)
+        connection_id = instance.id if instance else "bitbucket-cloud"
+
     # Check if already connected
-    existing = await db.execute(
-        select(Repository).where(Repository.url == repo_url)
-    )
-    existing_repo = existing.scalar_one_or_none()
+    existing_repo = None
+    if connection_id:
+        identity = await db.execute(
+            select(Repository).where(
+                Repository.provider == provider,
+                Repository.provider_connection_id == connection_id,
+                func.lower(Repository.full_name) == validation.full_name.casefold(),
+            )
+        )
+        existing_repo = identity.scalar_one_or_none()
+    if existing_repo is None:
+        existing = await db.execute(
+            select(Repository).where(Repository.url == repo_url)
+        )
+        existing_repo = existing.scalar_one_or_none()
     if existing_repo:
+        if connection_id and not existing_repo.provider_connection_id:
+            existing_repo.provider_connection_id = connection_id
+            await db.commit()
         # Re-trigger ingestion if the previous attempt failed or never persisted
         # data. A job that is already queued or running is left alone, so
         # clicking "Connect" twice cannot run two ingests over the same mirror.
@@ -409,11 +479,34 @@ async def connect_repository(req: RepositoryCreate, db: AsyncSession = Depends(g
             )
         return RepositoryResponse.model_validate(existing_repo)
 
-    provider = req.provider or validation.provider
+    external_id = None
+    if provider == "bitbucket":
+        instance = match_data_center_instance(raw_url)
+
+        bitbucket = get_bitbucket_client(raw_url, validation.full_name)
+        if bitbucket.is_configured or connection_id == "bitbucket-cloud":
+            metadata = await bitbucket.get_repository(validation.full_name)
+            if metadata:
+                external_id = metadata.external_id
+                if metadata.default_branch:
+                    req.branch = req.branch or metadata.default_branch
+        if external_id:
+            existing_external = await db.execute(
+                select(Repository).where(
+                    Repository.provider_connection_id == connection_id,
+                    Repository.external_id == external_id,
+                )
+            )
+            existing_repo = existing_external.scalar_one_or_none()
+            if existing_repo:
+                return RepositoryResponse.model_validate(existing_repo)
+
     repo = Repository(
         url=repo_url,
         provider=provider,
         full_name=validation.full_name,
+        provider_connection_id=connection_id,
+        external_id=external_id,
         default_branch=req.branch or "",
         selected_branch=req.branch,
         description=req.description,
@@ -1377,64 +1470,82 @@ async def start_review(
 
 @router.get("/{repo_id}/pull-requests")
 async def list_pull_requests(repo_id: str, db: AsyncSession = Depends(get_db)):
-    """List pull requests with review state and merge info. Syncs from GitHub if token configured."""
+    """List pull requests with review state and merge info from the configured provider."""
     from prism.models import PullRequest as PR
-    from prism.integrations.github_api import get_github_client
 
-    # Get repo for full_name
     repo_result = await db.execute(select(Repository).where(Repository.id == repo_id))
     repo = repo_result.scalar_one_or_none()
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
 
-    # Optionally sync from GitHub API
-    gh = get_github_client(repo.full_name)
-    if gh.is_configured:
+    if repo.provider == RepoProvider.GITHUB:
+        from prism.integrations.github_api import get_github_client
+
+        provider_client = get_github_client(repo.full_name)
+    elif repo.provider == RepoProvider.BITBUCKET:
+        provider_client = get_bitbucket_client(repo.url, repo.full_name)
+    else:
+        provider_client = None
+
+    provider_configured = bool(provider_client and provider_client.is_configured)
+    can_sync_public_cloud = (
+        repo.provider == RepoProvider.BITBUCKET
+        and not isinstance(provider_client, BitbucketDataCenterClient)
+    )
+    if provider_client and (provider_configured or can_sync_public_cloud):
         try:
-            gh_prs = await gh.list_prs(repo.full_name, state="all", per_page=50)
-            for gh_pr in gh_prs:
+            provider_prs = await provider_client.list_prs(
+                repo.full_name, state="all", per_page=50
+            )
+            for provider_pr in provider_prs:
                 pr_result = await db.execute(
                     select(PR).where(
                         PR.repository_id == repo_id,
-                        PR.pr_number == gh_pr.number,
+                        PR.pr_number == provider_pr.number,
                     )
                 )
                 pr_rec = pr_result.scalar_one_or_none()
                 if pr_rec:
-                    pr_rec.state = "merged" if gh_pr.merged else gh_pr.state
+                    pr_rec.state = "merged" if provider_pr.merged else provider_pr.state
                     pr_rec.merged_at = (
-                        _parse_gh_dt(gh_pr.merged_at) if gh_pr.merged_at else None
+                        _parse_gh_dt(provider_pr.merged_at) if provider_pr.merged_at else None
                     )
-                    pr_rec.merge_commit_sha = gh_pr.merge_commit_sha
-                    pr_rec.additions = gh_pr.additions
-                    pr_rec.deletions = gh_pr.deletions
-                    pr_rec.changed_files = gh_pr.changed_files
-                    if gh_pr.review_state:
-                        pr_rec.review_state = gh_pr.review_state
+                    pr_rec.merge_commit_sha = provider_pr.merge_commit_sha
+                    pr_rec.additions = provider_pr.additions
+                    pr_rec.deletions = provider_pr.deletions
+                    pr_rec.changed_files = provider_pr.changed_files
+                    if provider_pr.review_state:
+                        pr_rec.review_state = provider_pr.review_state
                 else:
-                    # New PR discovered from GitHub — create a local record
                     new_pr = PR(
                         repository_id=repo_id,
-                        pr_number=gh_pr.number,
-                        title=gh_pr.title or "",
-                        author=gh_pr.author,
-                        base_sha=gh_pr.base_sha,
-                        head_sha=gh_pr.head_sha,
-                        base_branch=gh_pr.base_branch,
-                        head_branch=gh_pr.head_branch,
-                        body=gh_pr.body,
-                        state="merged" if gh_pr.merged else gh_pr.state,
-                        merged_at=_parse_gh_dt(gh_pr.merged_at) if gh_pr.merged_at else None,
-                        merge_commit_sha=gh_pr.merge_commit_sha,
-                        additions=gh_pr.additions,
-                        deletions=gh_pr.deletions,
-                        changed_files=gh_pr.changed_files,
-                        review_state=gh_pr.review_state,
+                        pr_number=provider_pr.number,
+                        title=provider_pr.title or "",
+                        author=provider_pr.author,
+                        base_sha=provider_pr.base_sha,
+                        head_sha=provider_pr.head_sha,
+                        base_branch=provider_pr.base_branch,
+                        head_branch=provider_pr.head_branch,
+                        body=provider_pr.body,
+                        state="merged" if provider_pr.merged else provider_pr.state,
+                        merged_at=(
+                            _parse_gh_dt(provider_pr.merged_at)
+                            if provider_pr.merged_at else None
+                        ),
+                        merge_commit_sha=provider_pr.merge_commit_sha,
+                        additions=provider_pr.additions,
+                        deletions=provider_pr.deletions,
+                        changed_files=provider_pr.changed_files,
+                        review_state=provider_pr.review_state,
                     )
                     db.add(new_pr)
             await db.commit()
         except Exception as e:
-            logger.warning("github_pr_sync_failed", error=str(e))
+            logger.warning(
+                "provider_pr_sync_failed",
+                provider=repo.provider.value,
+                error=str(e),
+            )
 
     result = await db.execute(
         select(PR)
@@ -1477,12 +1588,18 @@ async def list_pull_requests(repo_id: str, db: AsyncSession = Depends(get_db)):
                 "review_state": report_map.get(pr.id) or pr.review_state,
                 "github_review_state": pr.review_state,
                 "created_at": pr.created_at.isoformat(),
-                "github_configured": gh.is_configured,
+                "github_configured": bool(
+                    repo.provider == RepoProvider.GITHUB and provider_configured
+                ),
             }
             for pr in prs
         ],
         "total": len(prs),
-        "github_configured": gh.is_configured,
+        "github_configured": bool(
+            repo.provider == RepoProvider.GITHUB and provider_configured
+        ),
+        "provider_configured": provider_configured,
+        "provider": repo.provider.value,
     }
 
 
@@ -1491,8 +1608,14 @@ async def list_pull_requests(repo_id: str, db: AsyncSession = Depends(get_db)):
 
 async def _verified_live_pr(db, repo, pr, report, gh):
     live = await gh.get_pr(repo.full_name, pr.pr_number)
+    provider_name = (
+        "Bitbucket" if repo.provider == RepoProvider.BITBUCKET else "GitHub"
+    )
     if not live:
-        raise HTTPException(status_code=422, detail="Unable to verify the current pull request on GitHub.")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unable to verify the current pull request on {provider_name}.",
+        )
     pr.title = live.title
     pr.base_sha = live.base_sha
     pr.head_sha = live.head_sha
@@ -1501,7 +1624,10 @@ async def _verified_live_pr(db, repo, pr, report, gh):
     pr.state = "merged" if live.merged else live.state
     if live.merged or live.state != "open":
         await db.commit()
-        raise HTTPException(status_code=409, detail="Pull request is not open on GitHub.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pull request is not open on {provider_name}.",
+        )
     if live.draft:
         await db.commit()
         raise HTTPException(status_code=409, detail="Draft pull requests cannot be approved or merged.")
@@ -1557,10 +1683,10 @@ async def approve_pull_request(
     pr_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    """Submit an approving review on GitHub for a PR.
+    """Submit an approving review on the configured provider for a PR.
 
     Only allowed when:
-    - GITHUB_TOKEN is configured
+    - Provider credentials are configured
     - The PR's PRISM review_state is READY_FOR_POLICY_REVIEW
     - No blocking findings exist for this PR
 
@@ -1615,16 +1741,25 @@ async def approve_pull_request(
                    "Only 'ready_for_policy_review' is eligible.",
         )
 
-    from prism.integrations.github_api import get_github_client
-    gh = get_github_client(repo.full_name)
+    if repo.provider == RepoProvider.GITHUB:
+        from prism.integrations.github_api import get_github_client
 
-    if not gh.is_configured:
+        provider_client = get_github_client(repo.full_name)
+    elif repo.provider == RepoProvider.BITBUCKET:
+        provider_client = get_bitbucket_client(repo.url, repo.full_name)
+    else:
+        provider_client = None
+
+    if not provider_client or not provider_client.is_configured:
+        provider_name = (
+            "Bitbucket" if repo.provider == RepoProvider.BITBUCKET else "GitHub"
+        )
         raise HTTPException(
             status_code=422,
-            detail="GITHUB_TOKEN is not configured. Add it to your .env file to enable PR approvals.",
+            detail=f"{provider_name} credentials are not configured to enable PR approvals.",
         )
 
-    await _verified_live_pr(db, repo, pr, report, gh)
+    await _verified_live_pr(db, repo, pr, report, provider_client)
     approval_body = (
         f"**PRISM Security Review — {report.review_state.value.upper().replace('_', ' ')}**\n\n"
         f"{report.recommended_action or 'Analysis complete.'}\n\n"
@@ -1632,7 +1767,7 @@ async def approve_pull_request(
         f"Model: `{report.llm_model or 'fallback'}`."
     )
 
-    result = await gh.approve_pr(
+    result = await provider_client.approve_pr(
         repo.full_name,
         pr.pr_number,
         body=approval_body,
@@ -1671,10 +1806,10 @@ async def merge_pull_request(
     merge_method: Literal["merge", "squash", "rebase"] = "squash",
     db: AsyncSession = Depends(get_db),
 ):
-    """Merge a PR via GitHub API.
+    """Merge a PR via the configured provider API.
 
     Only allowed when:
-    - GITHUB_TOKEN is configured with contents:write + pull_requests:write
+    - Provider credentials are configured with merge permission
     - PR review_state is READY_FOR_POLICY_REVIEW
     - No blocking findings exist
     - PR is open (not already merged)
@@ -1722,18 +1857,30 @@ async def merge_pull_request(
                    "Only 'ready_for_policy_review' is eligible.",
         )
 
-    from prism.integrations.github_api import get_github_client
-    gh = get_github_client(repo.full_name)
-    if not gh.is_configured:
-        raise HTTPException(status_code=422, detail="GITHUB_TOKEN not configured.")
+    if repo.provider == RepoProvider.GITHUB:
+        from prism.integrations.github_api import get_github_client
 
-    live = await _verified_live_pr(db, repo, pr, report, gh)
+        provider_client = get_github_client(repo.full_name)
+    elif repo.provider == RepoProvider.BITBUCKET:
+        provider_client = get_bitbucket_client(repo.url, repo.full_name)
+    else:
+        provider_client = None
+    if not provider_client or not provider_client.is_configured:
+        provider_name = (
+            "Bitbucket" if repo.provider == RepoProvider.BITBUCKET else "GitHub"
+        )
+        raise HTTPException(
+            status_code=422,
+            detail=f"{provider_name} credentials are not configured.",
+        )
+
+    live = await _verified_live_pr(db, repo, pr, report, provider_client)
     if live.mergeable is False:
         raise HTTPException(status_code=409, detail="GitHub reports that this pull request is not mergeable.")
     if live.review_state == "CHANGES_REQUESTED":
         raise HTTPException(status_code=409, detail="GitHub has requested changes on this pull request.")
 
-    result = await gh.merge_pr(
+    result = await provider_client.merge_pr(
         repo.full_name,
         pr.pr_number,
         commit_title=f"[PRISM] {pr.title}",

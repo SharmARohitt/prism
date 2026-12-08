@@ -129,6 +129,17 @@ OLLAMA_MODEL=qwen2.5-coder:7b
 GITHUB_TOKEN=ghp_xxxxxxxxxxxx  # For PR approval/merge
 WEBHOOK_SECRET=your-secret-here
 
+# Bitbucket Cloud (optional; keep every token in deployment secrets)
+BITBUCKET_CLOUD_ACCESS_TOKEN=
+BITBUCKET_CLOUD_API_TOKEN=
+BITBUCKET_CLOUD_USERNAME=admin@example.com
+BITBUCKET_CLOUD_OAUTH_CLIENT_ID=
+BITBUCKET_CLOUD_OAUTH_CLIENT_SECRET=
+BITBUCKET_CLOUD_WEBHOOK_SECRET=
+
+# Bitbucket Data Center (optional; configure each trusted HTTPS instance)
+BITBUCKET_DC_INSTANCES_JSON=[]
+
 # Sync settings
 SYNC_INTERVAL_SECONDS=300  # 5 minutes
 WORKER_CONCURRENCY=2
@@ -138,6 +149,32 @@ BACKEND_HOST=127.0.0.1
 BACKEND_PORT=8000
 FRONTEND_URL=http://localhost:3000
 ```
+
+### Bitbucket configuration
+
+Bitbucket credentials are deployment-managed and never accepted by the browser.
+For Cloud, configure a repository/workspace access token, or set
+`BITBUCKET_CLOUD_API_TOKEN` with its Atlassian email in
+`BITBUCKET_CLOUD_USERNAME`, or provide OAuth client ID/secret for the OAuth
+client-credentials grant. OAuth tokens are held in process memory and refreshed
+from the deployment credentials. Use only the read/write scopes required by the
+enabled review actions.
+
+For Data Center, set `BITBUCKET_DC_INSTANCES_JSON` to an array of objects with
+`id`, `base_url`, `username`, `access_token`, and (if webhooks are enabled)
+`webhook_secret`; `ssh_port` is optional. Configure one entry per trusted
+instance, including any context path in `base_url`. Only HTTPS origins and
+their exact configured hosts are accepted for private-network access. TLS
+verification remains enabled, redirects are not followed, and Git connections
+continue to use the persistent full-history mirror.
+
+Webhook callbacks are `/api/webhooks/bitbucket-cloud` and
+`/api/webhooks/bitbucket-data-center/{instance_id}`. Cloud webhook signatures
+use `X-Hub-Signature: sha256=...`. The Data Center endpoint uses the same
+signature contract; deployments must provide that HMAC through a compatible
+webhook extension or trusted reverse proxy. Use `repo:push` and
+`pullrequest:created`, `pullrequest:updated`, and `pullrequest:fulfilled` on
+Cloud; Data Center `repo:refs_changed` and `pr:*` events are normalized.
 
 ---
 
@@ -309,6 +346,7 @@ curl http://localhost:3000/
 ✅ PR review with deterministic policy engine  
 ✅ GitHub PR approval and merge (PAT auth)  
 ✅ Webhook signature verification  
+✅ Bitbucket Cloud and configured Data Center repository inspection, PR metadata/approval, Git HTTPS auth, and normalized webhook processing<br>
 ✅ Audit logging for all actions  
 ✅ Background job queue with retries  
 
@@ -317,7 +355,7 @@ curl http://localhost:3000/
 ## 🔄 What's Not Yet Supported
 
 ❌ Multi-user authorization  
-❌ GitLab / Bitbucket webhook support  
+❌ GitLab API and webhook support<br>
 ❌ pgvector semantic search  
 ❌ Full taint/data-flow analysis  
 ❌ Test execution in sandboxes  
@@ -329,7 +367,10 @@ curl http://localhost:3000/
 - **"No references" ≠ dead code** — Dynamic calls, reflection, framework registration can hide usage.
 - **LLM is supplementary** — Generates explanations, never decides safety. Review states are deterministic only.
 - **Scanner integration needs credentials** — Coverity/Black Duck adapters exist but need API access.
-- **Auto-sync is polling** — 5-minute default lag. Use GitHub webhooks for real-time.
+- **Auto-sync is polling** — 5-minute default lag. Use provider webhooks for real-time updates.
+- **Bitbucket Data Center live compatibility is not verified** — REST uses the common `/rest/api/1.0` surface; validate against the target deployment version before production rollout. The Data Center webhook endpoint requires an `X-Hub-Signature: sha256=...` HMAC from a trusted signing integration or reverse proxy.
+- **Bitbucket merge safety differs by provider** — Data Center merge requests include the live pull request version as an optimistic concurrency guard. Bitbucket Cloud's documented merge API does not accept an expected-head precondition, so PRISM intentionally disables Cloud merges rather than risk merging a commit that changed after review.
+- **Bitbucket credentials are deployment-managed** — set `BITBUCKET_CLOUD_*` or `BITBUCKET_DC_INSTANCES_JSON`; credentials are never accepted from the frontend or embedded in clone URLs. Data Center private-network access is limited to exact configured HTTPS origins.
 - **Static analysis limits** — Can't detect runtime behavior without execution or telemetry.
 - **SQLite is single-host** — Use PostgreSQL + reverse proxy for multi-user deployments.
 

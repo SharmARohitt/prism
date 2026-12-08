@@ -42,6 +42,7 @@ type BranchInfo = {
 type InspectResult = {
   url: string;
   provider: string;
+  deployment_type?: string | null;
   full_name: string;
   name: string;
   description: string | null;
@@ -56,12 +57,26 @@ type InspectResult = {
 };
 
 // ── Provider icon ──────────────────────────────────────────────
-function ProviderBadge({ provider }: { provider: string }) {
+function ProviderBadge({
+  provider,
+  deploymentType,
+}: {
+  provider: string;
+  deploymentType?: string | null;
+}) {
   if (provider === "github") {
     return (
       <span className="flex items-center gap-1 text-[10px] font-mono text-slate-500 uppercase tracking-widest">
         <Github className="h-3 w-3" />
         GitHub
+      </span>
+    );
+  }
+  if (provider === "bitbucket") {
+    return (
+      <span className="flex items-center gap-1 text-[10px] font-mono text-slate-500 uppercase tracking-widest">
+        <GitBranch className="h-3 w-3" />
+        {deploymentType === "data_center" ? "Bitbucket Data Center" : "Bitbucket Cloud"}
       </span>
     );
   }
@@ -157,7 +172,10 @@ function RepoPreviewCard({ info }: { info: InspectResult }) {
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-sm font-semibold text-slate-100 truncate">{info.full_name}</span>
-          <ProviderBadge provider={info.provider} />
+          <ProviderBadge
+            provider={info.provider}
+            deploymentType={info.deployment_type}
+          />
           {info.stars !== null && (
             <span className="flex items-center gap-0.5 text-[10px] text-slate-500">
               <Star className="h-2.5 w-2.5" />
@@ -225,7 +243,7 @@ export default function LandingPage() {
 
     // Look like a repo URL?
     const looksLikeGithub = /github\.com\/[\w.-]+\/[\w.-]+/i.test(trimmed);
-    const looksLikeGit = /^https?:\/\/|^git@/i.test(trimmed);
+    const looksLikeGit = /^(?:https?:\/\/|ssh:\/\/|git@)/i.test(trimmed);
     if (!looksLikeGithub && !looksLikeGit) {
       setInspectResult(null);
       return;
@@ -384,7 +402,7 @@ export default function LandingPage() {
             <span className={styles.sectionIndex}>01 / CONNECT</span>
             <h2 id="connect-heading">Start with a repository.</h2>
             <p className="text-xs mt-2 leading-relaxed" style={{ color: "var(--text-secondary)", maxWidth: 360 }}>
-              Paste any GitHub URL. Branches are detected automatically — pick the one you want to analyse.
+              Paste a GitHub, Bitbucket Cloud, or deployment-allowlisted Bitbucket Data Center URL. Branches are detected automatically; private access stays in deployment configuration.
             </p>
           </div>
 
@@ -400,7 +418,7 @@ export default function LandingPage() {
                   ref={inputRef}
                   id="repository-url"
                   type="text"
-                  placeholder="https://github.com/owner/repo"
+                  placeholder="https://bitbucket.org/workspace/repository"
                   value={url}
                   onChange={handleUrlChange}
                   onKeyDown={handleKeyDown}

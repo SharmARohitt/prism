@@ -115,6 +115,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 _ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
     "repositories": {
+        "provider_connection_id": "VARCHAR(128)",
+        "external_id": "VARCHAR(255)",
         "selected_branch": "VARCHAR(256)",
         "production_branch": "VARCHAR(256)",
         "security_review_branch": "VARCHAR(256)",
@@ -321,6 +323,10 @@ def _add_missing_columns(sync_conn) -> None:
     sync_conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_relationships_snapshot_order "
         "ON relationships (index_version_id, id)"
+    ))
+    sync_conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_repository_provider_external "
+        "ON repositories (provider_connection_id, external_id)"
     ))
 
 

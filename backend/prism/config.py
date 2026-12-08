@@ -3,11 +3,58 @@
 from __future__ import annotations
 
 import os
+import json
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class BitbucketDataCenterInstance(BaseModel):
+    """Deployment-managed credentials and trusted origin for one Bitbucket DC."""
+
+    id: str
+    base_url: str
+    ssh_port: int | None = Field(default=None, ge=1, le=65535)
+    username: str = ""
+    access_token: str = Field(default="", repr=False)
+    webhook_secret: str = Field(default="", repr=False)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        if not value or len(value) > 64 or not all(
+            char.isalnum() or char in "._-" for char in value
+        ):
+            raise ValueError("Bitbucket Data Center instance IDs must be 1-64 safe characters.")
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("Bitbucket Data Center base URL has an invalid port.") from exc
+        path_parts = parsed.path.split("/")
+        if (
+            parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or any(ord(char) < 32 or char.isspace() for char in value)
+            or any(part in (".", "..") for part in path_parts)
+            or any(char in parsed.path for char in "\\\x00")
+            or "%2f" in parsed.path.casefold()
+            or "%5c" in parsed.path.casefold()
+        ):
+            raise ValueError("Bitbucket Data Center base URLs must be HTTPS origins without credentials.")
+        return value.rstrip("/")
 
 
 class Settings(BaseSettings):
@@ -77,6 +124,16 @@ class Settings(BaseSettings):
     github_webhook_secret: str = ""
     # Personal Access Token for outbound GitHub API calls (approve, merge, fetch PR data)
     github_token: str = ""
+
+    # Bitbucket Cloud authentication is configured by deployment, never by the UI.
+    # OAuth client credentials are cached and refreshed in-process.
+    bitbucket_cloud_access_token: str = Field(default="", repr=False)
+    bitbucket_cloud_api_token: str = Field(default="", repr=False)
+    bitbucket_cloud_username: str = ""
+    bitbucket_cloud_oauth_client_id: str = ""
+    bitbucket_cloud_oauth_client_secret: str = Field(default="", repr=False)
+    bitbucket_cloud_webhook_secret: str = Field(default="", repr=False)
+    bitbucket_dc_instances_json: str = Field(default="[]", repr=False)
 
     coverity_api_url: str = ""
     coverity_api_token: str = ""
@@ -176,6 +233,31 @@ class Settings(BaseSettings):
                 "postgresql://", "postgresql+asyncpg://", 1
             )
         return self.database_url
+
+    @property
+    def bitbucket_data_center_instances(self) -> tuple[BitbucketDataCenterInstance, ...]:
+        """Parse the deployment allowlist and credentials for Data Center instances."""
+        try:
+            raw = json.loads(self.bitbucket_dc_instances_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError("BITBUCKET_DC_INSTANCES_JSON must be valid JSON.") from exc
+        if not isinstance(raw, list):
+            raise ValueError("BITBUCKET_DC_INSTANCES_JSON must be a JSON array.")
+        instances = tuple(BitbucketDataCenterInstance.model_validate(item) for item in raw)
+        ids = [instance.id.casefold() for instance in instances]
+        origins = [
+            (
+                urlsplit(instance.base_url).hostname.casefold(),
+                urlsplit(instance.base_url).port or 443,
+                urlsplit(instance.base_url).path.rstrip("/"),
+            )
+            for instance in instances
+        ]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Bitbucket Data Center instance IDs must be unique.")
+        if len(set(origins)) != len(origins):
+            raise ValueError("Bitbucket Data Center base URLs must be unique.")
+        return instances
 
 
 @lru_cache

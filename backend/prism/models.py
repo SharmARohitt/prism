@@ -171,11 +171,21 @@ class ScannerType(str, enum.Enum):
 
 class Repository(Base):
     __tablename__ = "repositories"
+    __table_args__ = (
+        Index(
+            "uq_repository_provider_external",
+            "provider_connection_id",
+            "external_id",
+            unique=True,
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
     provider: Mapped[RepoProvider] = mapped_column(Enum(RepoProvider), nullable=False)
     full_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    provider_connection_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     default_branch: Mapped[str] = mapped_column(String(256), default="main")
     mirror_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     mirror_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

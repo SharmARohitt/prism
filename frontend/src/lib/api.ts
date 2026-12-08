@@ -76,6 +76,7 @@ export interface Repository {
   id: string;
   url: string;
   provider: string;
+  deployment_type: "cloud" | "data_center" | null;
   full_name: string;
   default_branch: string;
   selected_branch: string | null;
@@ -796,7 +797,13 @@ export const api = {
     apiFetch<ReviewReport>(`/api/repositories/${repoId}/reviews/${prId}`),
 
   getPullRequests: (repoId: string) =>
-    apiFetch<{ pull_requests: PullRequest[]; total: number; github_configured: boolean }>(
+    apiFetch<{
+      pull_requests: PullRequest[];
+      total: number;
+      github_configured: boolean;
+      provider_configured: boolean;
+      provider: string;
+    }>(
       `/api/repositories/${repoId}/pull-requests`
     ),
 

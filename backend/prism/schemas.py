@@ -36,6 +36,8 @@ class RepositoryResponse(BaseModel):
     url: str
     provider: str
     full_name: str
+    provider_connection_id: str | None = None
+    external_id: str | None = None
     default_branch: str
     selected_branch: str | None = None
     production_branch: str | None = None

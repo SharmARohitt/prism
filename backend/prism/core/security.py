@@ -19,6 +19,10 @@ _BLOCKED_HOSTS = {
     "127.0.0.1",
     "::1",
 }
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
 
 # Allowed Git URL schemes
 _ALLOWED_SCHEMES = {"https", "http", "git", "ssh", "file"}
@@ -52,22 +56,27 @@ class RepositoryConnectionError(ValueError):
     """Raised when a repository cannot be contacted without an SSRF risk."""
 
 
-def _is_ip_blocked(ip_str: str) -> bool:
+def _is_ip_blocked(ip_str: str, *, allow_private: bool = False) -> bool:
     try:
         ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
         # Check the embedded address too, so IPv4-mapped loopback/private
         # destinations cannot inherit the mapped address's classification.
         ip = getattr(ip, "ipv4_mapped", None) or ip
-        return (
-            not ip.is_global
-            or ip.is_private
-            or ip.is_loopback
+        if (
+            ip.is_loopback
             or ip.is_link_local
             or ip.is_multicast
             or ip.is_reserved
             or ip.is_unspecified
             or getattr(ip, "is_site_local", False)
-        )
+        ):
+            return True
+        if allow_private and any(
+            ip.version == network.version and ip in network
+            for network in _PRIVATE_NETWORKS
+        ):
+            return False
+        return not ip.is_global or ip.is_private
     except ValueError:
         # Resolution results are untrusted: malformed addresses fail closed.
         return True
@@ -105,7 +114,7 @@ def _static_blocked_host_reason(host: str) -> str | None:
     return None
 
 
-def _blocked_host_reason(host: str) -> str | None:
+def _blocked_host_reason(host: str, *, allow_private: bool = False) -> str | None:
     reason = _static_blocked_host_reason(host)
     if reason:
         return reason
@@ -114,14 +123,14 @@ def _blocked_host_reason(host: str) -> str | None:
     except ValueError:
         literal = None
     if literal is not None:
-        if _is_ip_blocked(str(literal)):
+        if _is_ip_blocked(str(literal), allow_private=allow_private):
             return f"Blocked: host '{host}' resolves to a non-public IP (SSRF protection)."
         return None
     resolved = _resolve_host(host)
     if not resolved:
         return f"Blocked: host '{host}' could not be resolved for SSRF validation."
     for address in resolved:
-        if _is_ip_blocked(address):
+        if _is_ip_blocked(address, allow_private=allow_private):
             return f"Blocked: host '{host}' resolves to a non-public IP (SSRF protection)."
     return None
 
@@ -131,6 +140,7 @@ def _validate_repo_url(
     allow_local: bool,
     *,
     resolve_host: bool,
+    allow_private: bool = False,
 ) -> RepoUrlValidation:
     """
     Validate a Git repository URL with SSRF protection.
@@ -163,7 +173,7 @@ def _validate_repo_url(
         provider = _provider_for_host(host)
         if not allow_local:
             reason = (
-                _blocked_host_reason(host)
+                _blocked_host_reason(host, allow_private=allow_private)
                 if resolve_host
                 else _static_blocked_host_reason(host)
             )
@@ -209,7 +219,7 @@ def _validate_repo_url(
 
         if not allow_local:
             reason = (
-                _blocked_host_reason(host)
+                _blocked_host_reason(host, allow_private=allow_private)
                 if resolve_host
                 else _static_blocked_host_reason(host)
             )
@@ -244,7 +254,44 @@ def validate_repo_url(url: str, allow_local: bool = False) -> RepoUrlValidation:
     Returns:
         RepoUrlValidation with validity, provider, and full name.
     """
-    return _validate_repo_url(url, allow_local, resolve_host=True)
+    instance = None
+    try:
+        from prism.integrations.bitbucket_config import (
+            bitbucket_repository_coordinates,
+            match_data_center_instance,
+        )
+
+        instance = match_data_center_instance(url)
+    except ValueError as exc:
+        return RepoUrlValidation(False, "bitbucket", "", str(exc))
+
+    result = _validate_repo_url(
+        url,
+        allow_local,
+        resolve_host=True,
+        allow_private=instance is not None,
+    )
+    if result.is_valid and result.provider == "bitbucket" and "://" in url:
+        scheme = urlparse(url).scheme.lower()
+        if scheme not in ("https", "ssh"):
+            return RepoUrlValidation(
+                False,
+                "bitbucket",
+                result.full_name,
+                "Bitbucket repository connections must use HTTPS or SSH.",
+            )
+    if result.is_valid and instance is not None:
+        coordinates = bitbucket_repository_coordinates(url, instance)
+        if not coordinates:
+            return RepoUrlValidation(
+                False,
+                "bitbucket",
+                "",
+                "Bitbucket Data Center URL must identify a project and repository.",
+            )
+        result.provider = "bitbucket"
+        result.full_name = "/".join(coordinates)
+    return result
 
 
 def prepare_git_connection(
@@ -257,7 +304,19 @@ def prepare_git_connection(
     The returned addresses must be pinned by the transport. Callers must not
     perform another hostname lookup after this function returns.
     """
-    validation = _validate_repo_url(url, allow_local, resolve_host=False)
+    try:
+        from prism.integrations.bitbucket_config import match_data_center_instance
+
+        trusted_dc = match_data_center_instance(url) is not None
+    except ValueError as exc:
+        raise RepositoryConnectionError(str(exc)) from exc
+
+    validation = _validate_repo_url(
+        url,
+        allow_local,
+        resolve_host=False,
+        allow_private=trusted_dc,
+    )
     if not validation.is_valid:
         raise RepositoryConnectionError(validation.error or "Invalid repository URL")
 
@@ -293,7 +352,7 @@ def prepare_git_connection(
         )
     if not allow_local:
         for address in addresses:
-            if _is_ip_blocked(address):
+            if _is_ip_blocked(address, allow_private=trusted_dc):
                 raise RepositoryConnectionError(
                     f"Blocked: host '{host}' resolves to a non-public IP (SSRF protection)."
                 )

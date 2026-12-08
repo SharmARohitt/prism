@@ -569,6 +569,14 @@ class GitMirror:
         env = self._git_env()
         if target.scheme == "file":
             return target, env
+        if target.scheme == "https" and target.hostname:
+            from prism.integrations.bitbucket import git_authorization_header
+
+            authorization = git_authorization_header(self.url)
+            if authorization:
+                _append_git_config(
+                    env, "http.extraHeader", f"AUTHORIZATION: {authorization}"
+                )
 
         # OpenSSH still reads its own config for identities and known-hosts
         # behavior; Git's system/global and inherited command scopes are off.

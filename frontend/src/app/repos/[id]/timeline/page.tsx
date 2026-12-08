@@ -95,7 +95,7 @@ export default function TimelinePage() {
   const loading = Boolean(selectedBranch) && (historyStatus.key !== filterKey || historyStatus.loading);
   const error = historyStatus.key === filterKey ? historyStatus.error : null;
   const prs = prState.repoId === repoId ? prState.items : [];
-  const githubConfigured = prState.repoId === repoId && prState.configured;
+  const providerConfigured = prState.repoId === repoId && prState.configured;
   const prLoading = prState.repoId === repoId && prState.loading;
   const prError = prState.repoId === repoId ? prState.error : null;
 
@@ -140,7 +140,7 @@ export default function TimelinePage() {
       setPrState({
         repoId,
         items: result.pull_requests,
-        configured: result.github_configured,
+        configured: result.provider_configured,
         loading: false,
         error: null,
       });
@@ -267,7 +267,7 @@ export default function TimelinePage() {
                     key={entry.pr.id}
                     pr={entry.pr}
                     repoId={repoId}
-                    githubConfigured={githubConfigured}
+                    providerConfigured={providerConfigured}
                     onChanged={loadPullRequests}
                   />
                 ),
@@ -284,9 +284,9 @@ export default function TimelinePage() {
           )}
           {prLoading && <p className="mt-3 text-[11px] text-prism-text-muted">Refreshing stored pull-request merge records…</p>}
           {prError && <p className="mt-3 flex items-center gap-1.5 text-[11px] text-amber-300"><AlertCircle className="h-3 w-3" />{prError}. Commit history is still available.</p>}
-          {!prLoading && !prError && !githubConfigured && (
+          {!prLoading && !prError && !providerConfigured && (
             <p className="mt-3 text-[11px] leading-relaxed text-prism-text-muted">
-              Pull-request cards use locally stored merge records. GitHub is not configured, so merge metadata may be incomplete. PR cards appear only when their merge commit is on this filtered page.
+              Pull-request cards use locally stored merge records. Provider credentials are not configured, so merge metadata may be incomplete. PR cards appear only when their merge commit is on this filtered page.
             </p>
           )}
         </CardContent>
@@ -386,12 +386,12 @@ function MergeParents({ parents, repoId, branch }: { parents: string[]; repoId: 
 function PRCard({
   pr,
   repoId,
-  githubConfigured,
+  providerConfigured,
   onChanged,
 }: {
   pr: PullRequest;
   repoId: string;
-  githubConfigured: boolean;
+  providerConfigured: boolean;
   onChanged: () => Promise<void>;
 }) {
   const [approving, setApproving] = useState(false);
@@ -409,7 +409,7 @@ function PRCard({
       setApproving(false);
     }
   };
-  const canApprove = githubConfigured && pr.state !== "merged" && pr.review_state && !["blocked_by_finding", "analysis_incomplete"].includes(pr.review_state) && pr.github_review_state !== "APPROVED";
+  const canApprove = providerConfigured && pr.state !== "merged" && pr.review_state && !["blocked_by_finding", "analysis_incomplete"].includes(pr.review_state) && pr.github_review_state !== "APPROVED";
 
   return (
     <div className="relative">
@@ -420,7 +420,7 @@ function PRCard({
         <p className="mt-1 text-[10px] text-slate-500">{pr.base_branch} ← {pr.head_branch} · merged {formatDate(pr.merged_at)}</p>
         <div className="mt-2 flex items-center gap-2">
           <Link href={`/repos/${repoId}/reviews/${pr.id}`} className="text-[11px] text-sky-300">Open review<ArrowRight className="ml-1 inline h-3 w-3" /></Link>
-          {canApprove && <Button size="sm" className="ml-auto h-7 text-[10px]" onClick={() => void approve()} disabled={approving}>{approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Check className="mr-1 h-3 w-3" />}Approve on GitHub</Button>}
+          {canApprove && <Button size="sm" className="ml-auto h-7 text-[10px]" onClick={() => void approve()} disabled={approving}>{approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Check className="mr-1 h-3 w-3" />}Approve pull request</Button>}
         </div>
         {message && <p className="mt-2 text-[10px] text-slate-400">{message}</p>}
       </article>
