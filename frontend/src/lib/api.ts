@@ -152,6 +152,7 @@ export interface RepositoryOverview {
     full_sha: string;
     message: string;
     author: string;
+    external_commit_url: string | null;
     committed_at: string | null;
     explanation?: string | null;
     explanation_detail?: Partial<CommitExplanationDetail> | null;
@@ -438,6 +439,7 @@ export interface CommitItem {
   id: string;
   sha: string;
   short_sha: string;
+  external_commit_url: string | null;
   message: string;
   message_headline: string;
   author_name: string;

@@ -39,6 +39,7 @@ from prism.core.explanation_history import (
     current_explanation,
     list_explanations,
 )
+from prism.core.provider_links import commit_external_url
 from prism.database import get_session
 from prism.llm.provider import LLMResponse, OllamaProvider, ProviderSelection, StubProvider
 from prism.models import (
@@ -148,6 +149,27 @@ def _context() -> ChangeContext:
     )
 
 
+def test_commit_external_urls_use_authoritative_provider_metadata():
+    sha = "a" * 40
+    github = SimpleNamespace(
+        provider=RepoProvider.GITHUB,
+        full_name="SharmARohitt/prism",
+        url="https://github.com/SharmARohitt/prism.git",
+    )
+    bitbucket = SimpleNamespace(
+        provider=RepoProvider.BITBUCKET,
+        full_name="acme/widgets",
+        url="https://bitbucket.org/acme/widgets.git",
+    )
+    assert commit_external_url(github, sha) == (
+        f"https://github.com/SharmARohitt/prism/commit/{sha}"
+    )
+    assert commit_external_url(bitbucket, sha) == (
+        f"https://bitbucket.org/acme/widgets/commits/{sha}"
+    )
+    assert commit_external_url(github, "not-a-sha") is None
+
+
 @pytest.mark.asyncio
 async def test_complete_model_output_is_accepted_with_branch_context():
     provider = ScriptedProvider(_valid_output())
@@ -160,6 +182,9 @@ async def test_complete_model_output_is_accepted_with_branch_context():
     assert explanation.uncertainty
     assert explanation.evidence == "exact diff, file statistics, and analyzed code snapshot"
     assert "BRANCH CONTEXT: feature/payment-retry" in provider.prompts[0]
+    assert "COMMIT AUTHOR:" in provider.prompts[0]
+    assert "PARENT COMMIT(S): bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" in provider.prompts[0]
+    assert "trace the relevant data or request through the changed code" in provider.prompts[0]
     assert "hop 0" not in provider.prompts[0]
 
 
@@ -201,6 +226,72 @@ def test_sanitise_bounds_new_fields_and_drops_unknown_paths():
     assert len(output.affected_components) == 8
     assert len(output.how_it_works) == 900
     assert rejection_reason(output, _facts()) is None
+
+
+def test_sanitise_keeps_long_complete_summary_without_cutting_it_off():
+    output = _ModelOutput.model_validate(_valid_output())
+    output.summary = output.summary[:-1] + " " + (
+        "implementationevidence " * 30
+    ) + "remains visible."
+
+    _sanitise(output, _facts())
+
+    assert len(output.summary) > 900
+    assert output.summary.endswith("remains visible.")
+    assert rejection_reason(output, _facts()) is None
+
+
+def test_rejection_reason_rejects_an_ellipsis_truncated_summary():
+    output = _ModelOutput.model_validate(_valid_output())
+    output.summary = output.summary.rstrip(".") + ".."
+
+    assert rejection_reason(output, _facts()) == "summary ends before a complete sentence"
+
+
+def test_rejection_reason_rejects_generic_and_repeated_summary_wording():
+    payload = _valid_output()
+    payload["summary"] = (
+        "Added five EU broker contacts. This works behind the scenes; it implements "
+        "the application's core behavior. Specifically, changes brokers; changes "
+        "more brokers."
+    )
+    output = _ModelOutput.model_validate(payload)
+
+    _sanitise(output, _facts())
+
+    assert rejection_reason(output, _facts()) == (
+        "summary describes the change with generic or repeated wording"
+    )
+
+
+def test_offline_summary_avoids_generic_area_and_path_only_descriptions():
+    facts = CommitFacts(
+        sha="a" * 40,
+        message="feat: add five EU broker contacts",
+        files=["data/brokers.json", "data/more_brokers.json"],
+    )
+    ctx = ChangeContext(
+        facts=facts,
+        has_diff=True,
+        patch=(
+            "diff --git a/data/brokers.json b/data/brokers.json\n"
+            "+++ b/data/brokers.json\n"
+            "@@ -0,0 +1 @@\n"
+            '+{"name":"Example Broker"}\n'
+            "diff --git a/data/more_brokers.json b/data/more_brokers.json\n"
+            "+++ b/data/more_brokers.json\n"
+            "@@ -0,0 +1 @@\n"
+            '+{"name":"Another Broker"}\n'
+        ),
+    )
+
+    detail = deterministic_detail(facts, ctx)
+
+    assert detail.summary.startswith("Added five EU broker contacts.")
+    assert "behind the scenes" not in detail.summary
+    assert "core behavior" not in detail.summary
+    assert "changes brokers" not in detail.summary
+    assert "does not show how this change connects" in detail.summary
 
 
 def test_context_hash_tracks_snapshot_omissions_and_branch_context():
@@ -690,6 +781,24 @@ def _digest_commit(sha: str, path: str, *, explained: bool = True):
 
 
 @pytest.mark.asyncio
+async def test_digest_without_llm_returns_recorded_summary_without_calling_provider(monkeypatch):
+    monkeypatch.setattr(digest_module, "_cache", {})
+    provider = _DigestProvider()
+
+    digest = await generate_digest(
+        [_digest_commit("c" * 40, "docs/guide.md")],
+        repo_id="digest-fast",
+        provider=provider,
+        allow_llm=False,
+    )
+
+    assert digest.commit_count == 1
+    assert digest.what_happened
+    assert not digest.used_llm
+    assert provider.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_digest_cache_isolates_branches_with_the_same_head(monkeypatch):
     monkeypatch.setattr(digest_module, "_cache", {})
     provider = _DigestProvider()
@@ -821,7 +930,7 @@ async def _stored_explanation_commit() -> str:
 
 
 @pytest.mark.asyncio
-async def test_commit_detail_generates_missing_explanation_once(client, db_setup):
+async def test_commit_detail_returns_without_generating_missing_explanation(client, db_setup):
     sha = await _stored_explanation_commit()
 
     first = await client.get(f"/api/repositories/history-repo/commits/{sha}")
@@ -830,16 +939,46 @@ async def test_commit_detail_generates_missing_explanation_once(client, db_setup
     assert payload["explanation"]
     assert "retry temporary payment failures" in payload["explanation"]
     assert payload["explanation_model"] == "deterministic"
-    assert payload["explanation_generation"] == 1
+    assert payload["explanation_generation"] is None
     assert payload["explanation_detail"]["breakdown"]
 
     second = await client.get(f"/api/repositories/history-repo/commits/{sha}")
     assert second.status_code == 200
-    assert second.json()["explanation_generation"] == 1
+    assert second.json()["explanation_generation"] is None
 
     history = await client.get(f"/api/repositories/history-repo/commits/{sha}/explanations")
     assert history.status_code == 200
-    assert len(history.json()["items"]) == 1
+    assert history.json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_serves_cached_outdated_explanation_without_regenerating(client, db_setup):
+    sha = await _stored_explanation_commit()
+    ctx = ChangeContext(facts=CommitFacts(
+        sha=sha,
+        message="fix: retry temporary payment failures",
+        parent_shas=["b" * 40],
+        files=["payments/service.py"],
+    ))
+    async with get_session() as session:
+        await append_explanation(
+            session,
+            "history-repo",
+            sha,
+            summary="Previously saved complete explanation.",
+            detail={"summary": "Previously saved complete explanation.", "breakdown": []},
+            analyzer_version="old-model@v16",
+            model="old-model",
+            ctx=ctx,
+        )
+
+    response = await client.get(f"/api/repositories/history-repo/commits/{sha}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["explanation"] == "Previously saved complete explanation."
+    assert payload["explanation_generation"] == 1
+    assert payload["explanation_detail"]["summary"] == "Previously saved complete explanation."
 
 
 

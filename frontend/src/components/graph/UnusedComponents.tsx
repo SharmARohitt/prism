@@ -134,11 +134,13 @@ export function UnusedComponents({
   const findings = data?.findings ?? [];
   const filtered = useMemo(
     () =>
-      findings.filter(
-        (f) =>
-          (typeFilter === "all" || f.component_type === typeFilter) &&
-          (confidenceFilter === "all" || f.confidence === confidenceFilter),
-      ),
+      findings
+        .map((finding, index) => ({ finding, index }))
+        .filter(
+          ({ finding }) =>
+            (typeFilter === "all" || finding.component_type === typeFilter) &&
+            (confidenceFilter === "all" || finding.confidence === confidenceFilter),
+        ),
     [findings, typeFilter, confidenceFilter],
   );
 
@@ -273,19 +275,22 @@ export function UnusedComponents({
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.slice(0, 100).map((finding) => (
-                      <FindingRow
-                        key={finding.component}
-                        finding={finding}
-                        repoId={repoId}
-                        snapshotSha={snapshotSha}
-                        branch={branch}
-                        expanded={expanded === finding.component}
-                        onToggle={() =>
-                          setExpanded(expanded === finding.component ? null : finding.component)
-                        }
-                      />
-                    ))}
+                    {filtered.slice(0, 100).map(({ finding, index }) => {
+                      const findingKey = `${finding.component}:${finding.component_type}:${finding.file_path ?? ""}:${index}`;
+                      return (
+                        <FindingRow
+                          key={findingKey}
+                          finding={finding}
+                          repoId={repoId}
+                          snapshotSha={snapshotSha}
+                          branch={branch}
+                          expanded={expanded === findingKey}
+                          onToggle={() =>
+                            setExpanded(expanded === findingKey ? null : findingKey)
+                          }
+                        />
+                      );
+                    })}
                   </tbody>
                 </table>
                 {filtered.length > 100 && (

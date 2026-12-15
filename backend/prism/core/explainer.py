@@ -39,7 +39,7 @@ logger = get_logger("prism.explainer")
 # version of the wording it used. The version suffix is load-bearing — bumping
 # EXPLAIN_VERSION makes the background pass re-describe cached commits, so a
 # wording or prompt fix reaches old history instead of freezing.
-EXPLAIN_VERSION = 15
+EXPLAIN_VERSION = 18
 DETERMINISTIC_STAMP = f"deterministic@v{EXPLAIN_VERSION}"
 
 # A change this big is worth flagging to a reader who cannot judge it by eye.
@@ -845,7 +845,7 @@ def _diff_observation(item: DiffCodeEvidence) -> str:
     if condition:
         parts.append(condition[0].lower() + condition[1:])
     if not parts:
-        parts.append(f"changes {_file_topic(item.path)}")
+        return ""
     return "; ".join(parts)
 
 
@@ -1085,8 +1085,8 @@ def deterministic(facts: CommitFacts, ctx: ChangeContext | None = None) -> str:
         subject_lc = subject[0].lower() + subject[1:] if subject else ""
         what = f"Fixed: {subject_lc}." if subject_lc else f"Fixed a problem in {area.noun}."
     elif category == "new feature":
-        subject_lc = subject[0].lower() + subject[1:] if subject else ""
-        what = f"Added: {subject_lc}." if subject_lc else f"Added a new capability to {area.noun}."
+        subject = re.sub(r"^add(?:s|ed|ing)?\s+", "", subject, flags=re.IGNORECASE)
+        what = f"Added {subject}." if subject else f"Added a new capability to {area.noun}."
     elif category == "tests":
         what = "Updated the automated tests" + (f" \u2014 {subject}." if subject else ".")
     elif category == "documentation":
@@ -1112,11 +1112,13 @@ def deterministic(facts: CommitFacts, ctx: ChangeContext | None = None) -> str:
     else:
         what = f"{subject}." if subject else f"Updated {area.noun}."
 
-    # Sentence 2: where it matters
+    # Avoid pretending that a path name alone explains an internal change.
     if area.visible:
         where = f"This shows up {area.place}."
-    else:
+    elif area.key != "inner":
         where = f"This works {area.place} \u2014 {area.support}."
+    else:
+        where = ""
 
     # Inject evidence from diff or note body when it adds real meaning.
     evidence_phrase = ""
@@ -1145,6 +1147,17 @@ def deterministic(facts: CommitFacts, ctx: ChangeContext | None = None) -> str:
     if evidence_phrase:
         ep = evidence_phrase[0].lower() + evidence_phrase[1:]
         extra = f" Specifically: {ep}."
+    elif area.key == "inner":
+        if ctx is not None and ctx.has_diff:
+            extra = (
+                " The available diff does not show how this change connects to the "
+                "rest of the application, so its practical effect cannot be confirmed."
+            )
+        else:
+            extra = (
+                " The code diff is unavailable, so how this change works and what it "
+                "affects cannot be confirmed."
+            )
     if touches_security(facts) and category != "security":
         extra += " It touches sign-in or permission code, so it deserves a careful look."
     if facts.line_count > LARGE_CHANGE_LINES:

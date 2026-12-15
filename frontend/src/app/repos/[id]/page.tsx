@@ -311,10 +311,17 @@ export default function RepositoryDashboard() {
           <CardHeader className="pb-3"><div className="flex items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><GitCommit className="h-4 w-4 text-prism-mint" />Recent branch history</CardTitle><Link href={`/repos/${repoId}/timeline${branchQuery}`} className="text-[11px] text-prism-mint">View all<ArrowRight className="ml-1 inline h-3 w-3" /></Link></div></CardHeader>
           <CardContent className="space-y-1">
             {overview.recent_commits.slice(0, 6).map((commit) => (
-              <Link key={commit.full_sha} href={`/repos/${repoId}/commits/${commit.full_sha}?branch=${encodeURIComponent(overview.selected_branch)}`} className="prism-row block px-3 py-2.5">
-                <p className="line-clamp-2 text-[13px] leading-relaxed text-slate-200">{commit.explanation || commit.message}</p>
-                <p className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-600"><span className="font-mono">{commit.sha}</span><span>{commit.author}</span><span>{formatDate(commit.committed_at)}</span></p>
-              </Link>
+              <div key={commit.full_sha} className="prism-row px-3 py-2.5">
+                <Link href={`/repos/${repoId}/commits/${commit.full_sha}?branch=${encodeURIComponent(overview.selected_branch)}`} className="block rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-prism-mint">
+                <p className="text-[10px] font-medium text-slate-500">Committed by {commit.author || "Unknown author"}</p>
+                <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-relaxed text-slate-200">{commit.message}</p>
+                </Link>
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                  <span><span className="font-semibold uppercase tracking-wide">Short SHA</span> <span className="font-mono">{commit.sha}</span></span>
+                  {commit.external_commit_url && <a href={commit.external_commit_url} target="_blank" rel="noopener noreferrer" className="text-sky-300 hover:text-sky-200">View Original Commit ↗</a>}
+                  <span>{formatDate(commit.committed_at)}</span>
+                </p>
+              </div>
             ))}
           </CardContent>
         </Card>

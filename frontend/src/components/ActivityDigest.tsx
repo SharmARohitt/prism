@@ -101,7 +101,7 @@ export function ActivityDigest({
             <span className="grid h-6 w-6 place-items-center rounded-md border border-prism-mint/20 bg-prism-mint/[0.07] text-prism-mint">
               <BookOpenText className="h-3.5 w-3.5" />
             </span>
-            In plain English
+            Engineering Intelligence
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -146,7 +146,7 @@ export function ActivityDigest({
               <span className="grid h-6 w-6 place-items-center rounded-md border border-prism-mint/20 bg-prism-mint/[0.07] text-prism-mint">
                 <BookOpenText className="h-3.5 w-3.5" />
               </span>
-              In plain English
+              Engineering Intelligence
             </CardTitle>
             <p className="mt-1 text-xs text-prism-text-muted">
               {digest.commit_count === 0

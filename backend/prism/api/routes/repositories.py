@@ -27,6 +27,7 @@ from prism.core.explainer import (
     touches_security,
 )
 from prism.core.git_mirror import GitMirror, safe_repo_url
+from prism.core.provider_links import commit_external_url
 from prism.core.indexer import CODE_LANGUAGES, CodeIndexer, detect_language
 from prism.core.security import validate_repo_url
 from prism.integrations.bitbucket import BitbucketDataCenterClient, get_bitbucket_client
@@ -988,8 +989,9 @@ async def get_repository_overview(
             {
                 "sha": c.sha[:12],
                 "full_sha": c.sha,
-                "message": c.message[:100],
-                "author": c.author_name,
+                "message": c.message or "",
+                "author": (c.author_name or "").strip() or "Unknown author",
+                "external_commit_url": commit_external_url(repo, c.sha),
                 "committed_at": c.committed_at.isoformat() if c.committed_at else None,
                 **_explanation_fields(c),
                 "category": categorise(CommitFacts.from_commit(c)),

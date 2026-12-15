@@ -1016,7 +1016,7 @@ class GitMirror:
             stats = commit.stats
             return {
                 "sha": commit.hexsha,
-                "message": commit.message.strip(),
+                "message": commit.message,
                 "author_name": commit.author.name or "",
                 "author_email": commit.author.email,
                 "committed_at": commit.committed_datetime.isoformat() if commit.committed_datetime else None,
@@ -1037,7 +1037,7 @@ class GitMirror:
             for commit in repo.iter_commits(ref, max_count=limit):
                 commits.append({
                     "sha": commit.hexsha,
-                    "message": commit.message.strip().split("\n")[0],
+                    "message": commit.message,
                     "author_name": commit.author.name or "",
                     "committed_at": commit.committed_datetime.isoformat() if commit.committed_datetime else None,
                     "files_changed": len(commit.stats.files),
@@ -1597,7 +1597,7 @@ class GitMirror:
             author_name = parts[2].strip()
             author_email = parts[3].strip()
             committed_at = parts[4].strip() or None
-            message = parts[5].strip()
+            message = parts[5]
             numstat_raw = parts[6] if len(parts) > 6 else ""
 
             parent_shas = parent_line.split() if parent_line else []
@@ -1674,7 +1674,7 @@ class GitMirror:
             stats = commit.stats if include_stats else None
             commits.append({
                 "sha": commit.hexsha,
-                "message": commit.message.strip(),
+                "message": commit.message,
                 "author_name": commit.author.name or "",
                 "author_email": commit.author.email or "",
                 "committed_at": commit.committed_datetime.isoformat() if commit.committed_datetime else None,

@@ -6,6 +6,7 @@ const commit: CommitItem = {
   id: "commit",
   sha: "abcdef1234567890abcdef1234567890abcdef12",
   short_sha: "abcdef123456",
+  external_commit_url: null,
   message: "Merge pull request",
   message_headline: "Merge pull request",
   author_name: "Ada",

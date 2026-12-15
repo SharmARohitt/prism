@@ -787,6 +787,11 @@ async def record_branch_history(
                 existing[info["sha"]] = commit
                 stored += 1
             else:
+                incoming_message = info.get("message")
+                if incoming_message is not None and commit.message != incoming_message:
+                    commit.message = incoming_message
+                if not (commit.author_name or "").strip() and info.get("author_name"):
+                    commit.author_name = info["author_name"]
                 if not commit.files_changed and info.get("files_changed"):
                     commit.files_changed = info["files_changed"]
                 if not commit.stats_additions and info.get("stats_additions"):

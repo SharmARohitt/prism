@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from prism.core.branch_context import resolve_branch, resolve_repository
 from prism.core.digest import generate_digest
 from prism.core.evidence import gather_index_evidence
-from prism.core.explanation import explain_detailed
+from prism.core.explanation import deterministic_detail, explain_detailed
 from prism.core.explainer import (
     DETERMINISTIC_STAMP,
     CommitFacts,
@@ -44,9 +44,9 @@ from prism.core.explanation_history import (
     version_dict,
 )
 from prism.core.git_mirror import GitMirror, is_safe_file_path
+from prism.core.provider_links import commit_external_url
 from prism.database import get_db
 from prism.llm.provider import StubProvider, get_available_provider
-from prism.logging_config import get_logger
 from prism.models import (
     AnalysisJob,
     Branch,
@@ -56,13 +56,13 @@ from prism.models import (
     JobStatus,
     JobType,
     PullRequest,
+    Repository,
     branch_commits,
 )
 from prism.worker.branches import persist_commit_changes
 from prism.worker.explain import explanation_counts
 
 router = APIRouter(prefix="/api/repositories", tags=["commits"])
-logger = get_logger("prism.api.commits")
 MAX_WINDOW_DAYS = 90
 MAX_PATCH_CHARS = 30000
 
@@ -79,7 +79,7 @@ async def _require_repository(db: AsyncSession, repo_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _commit_dict(commit: Commit) -> dict:
+def _commit_dict(commit: Commit, repo: Repository | None = None) -> dict:
     facts = CommitFacts.from_commit(commit)
     # Always surface a plain-English explanation, never the raw commit message.
     # If the LLM or background worker has not generated one yet, build a
@@ -94,8 +94,9 @@ def _commit_dict(commit: Commit) -> dict:
         "short_sha": commit.sha[:12],
         "message": commit.message,
         "message_headline": commit.message.split("\n")[0][:120],
-        "author_name": commit.author_name,
+        "author_name": (commit.author_name or "").strip() or "Unknown author",
         "author_email": commit.author_email,
+        "external_commit_url": commit_external_url(repo, commit.sha) if repo else None,
         "committed_at": commit.committed_at.isoformat() if commit.committed_at else None,
         "parent_shas": commit.parent_shas or [],
         "is_merge": commit.is_merge,
@@ -167,43 +168,26 @@ async def _require_branch_membership(
 async def _ensure_commit_explanation(
     db: AsyncSession,
     repo,
-    commit: Commit,
+    commit_sha: str,
     selected_branch: Branch | None,
 ):
-    """Get current explanation without blocking on generation.
-    
-    If a full explanation exists, returns it immediately. If not, schedules 
-    async generation but returns None/partial to avoid blocking the detail view.
-    """
+    """Return stored explanation data without running slow model work in a page request."""
     version = await current_explanation(
         db,
         repo.id,
-        commit.sha,
+        commit_sha,
         branch_context=selected_branch.name if selected_branch else None,
         fallback_to_canonical=selected_branch is not None,
     )
-    # If we have a complete version, return it immediately
-    if version and version.summary and isinstance(version.detail, dict) and version.detail:
+    if (
+        version
+        and version.summary
+        and isinstance(version.detail, dict)
+        and version.detail
+    ):
         return version
 
-    # Don't block on explanation generation in the detail view.
-    # Schedule it asynchronously instead and return what we have (None or partial).
-    # This prevents "Loading evidence…" from spinning forever.
-    try:
-        from prism.worker.tasks import create_and_enqueue_job
-        # Queue explanation generation but don't wait for it
-        await create_and_enqueue_job(
-            repository_id=repo.id,
-            job_type=JobType.EXPLAIN_COMMITS,
-            commit_sha=commit.sha,
-            branch_name=selected_branch.name if selected_branch else None,
-        )
-    except Exception as exc:
-        # Silently fail—don't block detail view on explanation scheduling
-        logger.debug(f"Failed to schedule explanation for {commit.sha}: {exc}")
-    
-    # Return current version (even if None/partial)—don't block waiting for new generation
-    return version
+    return None
 
 
 
@@ -219,7 +203,7 @@ async def list_commits(
     db: AsyncSession = Depends(get_db),
 ):
     """Return stored history, or a paginated result when ``page`` is supplied."""
-    await _require_repository(db, repo_id)
+    repo = await _require_repository(db, repo_id)
     selected = await _branch_filter(db, repo_id, branch)
     conditions = [Commit.repository_id == repo_id]
     if selected:
@@ -261,7 +245,7 @@ async def list_commits(
     pr_by_head = {pr.head_sha: pr for pr in pull_requests if pr.head_sha}
     items = []
     for commit in rows:
-        item = _commit_dict(commit)
+        item = _commit_dict(commit, repo)
         linked = pr_by_merge.get(commit.sha) or pr_by_head.get(commit.sha)
         if linked:
             item["linked_pr"] = {
@@ -423,7 +407,7 @@ async def activity_digest(
         repo_id=repo_id,
         provider=provider,
         use_cache=not refresh,
-        allow_llm=not translating,
+        allow_llm=refresh and not translating,
         branch=selected.name if selected else branch,
     )
     return digest.to_dict()
@@ -640,8 +624,8 @@ async def commit_detail(
             .limit(1)
         )
     ).scalar_one_or_none()
-    version = await _ensure_commit_explanation(db, repo, commit, selected_branch)
-    payload = _commit_dict(commit)
+    version = await _ensure_commit_explanation(db, repo, commit.sha, selected_branch)
+    payload = _commit_dict(commit, repo)
     if version:
         payload.update({
             "explanation": version.summary,
@@ -692,6 +676,8 @@ async def commit_detail(
             "limitations": review.limitations,
         } if review else None,
     })
+    if not payload["explanation_detail"]:
+        payload["explanation_detail"] = deterministic_detail(facts).model_dump()
     return payload
 
 

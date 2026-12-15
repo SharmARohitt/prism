@@ -109,7 +109,9 @@ export function CommitExplanation({
 
       {(detail.security_questions?.length || 0) > 0 || detail.review_note ? (
         <section className="rounded-lg border border-amber-400/25 bg-amber-400/[0.055] p-3">
-          <SectionTitle icon={<ShieldCheck className="h-3.5 w-3.5 text-amber-300" />}>What security review should check</SectionTitle>
+          <SectionTitle icon={<ShieldCheck className="h-3.5 w-3.5 text-amber-300" />}>
+            {(detail.security_questions?.length ?? 0) > 0 ? "What security review should check" : "Reviewer attention"}
+          </SectionTitle>
           {detail.security_questions?.length ? (
             <ul className="space-y-1.5">
               {detail.security_questions.map((question) => (
@@ -126,7 +128,7 @@ export function CommitExplanation({
 
       {detail.impact && (
         <section>
-          <SectionTitle icon={<Boxes className="h-3.5 w-3.5" />}>Why it matters</SectionTitle>
+          <SectionTitle icon={<Boxes className="h-3.5 w-3.5" />}>Impact</SectionTitle>
           <p className="text-[13px] leading-relaxed text-slate-300">{detail.impact}</p>
         </section>
       )}

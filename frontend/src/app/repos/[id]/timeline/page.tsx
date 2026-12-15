@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ActivityDigest, PlainEnglishProgress } from "@/components/ActivityDigest";
 import { CommitExplanation } from "@/components/CommitExplanation";
+import { CommitIdentity } from "@/components/CommitIdentity";
 import { PageHeader } from "@/components/PageHeader";
 import { useRepository } from "@/components/RepositoryContext";
 import { api, type CommitItem, type PullRequest } from "@/lib/api";
@@ -335,15 +336,24 @@ function CommitCard({
             {commit.linked_pr && <Badge variant="secondary" className="text-[9px]">PR #{commit.linked_pr.pr_number}</Badge>}
             {commit.security_relevant && <Badge variant="warning" className="text-[9px]"><ShieldCheck className="mr-1 h-2.5 w-2.5" />review context</Badge>}
           </div>
-          <Link href={detailHref} className="mt-2 block text-[15px] font-medium leading-relaxed text-slate-100 hover:text-prism-mint">
-            {commit.explanation}
-          </Link>
-          {/* Show the raw commit message in a small monospace line below — developer reference only */}
-          <p className="mt-0.5 truncate font-mono text-[10px] text-slate-700" title={commit.message}>{commit.message_headline}</p>
+          <div className="mt-2">
+            <CommitIdentity
+              message={commit.message || commit.message_headline}
+              authorName={commit.author_name}
+              sha={commit.sha}
+              externalUrl={commit.external_commit_url}
+              compact
+              showSha
+            />
+          </div>
+          {commit.explanation && (
+            <Link href={detailHref} className="mt-3 block rounded-lg border border-prism-mint/10 bg-prism-mint/[0.025] px-3 py-2">
+              <span className="prism-eyebrow">Engineering Intelligence</span>
+              <span className="mt-1 block text-[12px] leading-relaxed text-slate-300">{commit.explanation}</span>
+            </Link>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
-            <span>{commit.author_name}</span>
             <span className="flex items-center gap-1"><Calendar className="h-2.5 w-2.5" />{formatDateTime(commit.committed_at)}</span>
-            <span className="font-mono">{commit.short_sha}</span>
             <span className="flex items-center gap-1"><Plus className="h-2.5 w-2.5 text-prism-success" />{commit.stats_additions}<Minus className="ml-1 h-2.5 w-2.5 text-prism-danger" />{commit.stats_deletions}</span>
             <span>{commit.files_changed_count} files</span>
           </div>
@@ -364,7 +374,7 @@ function CommitCard({
             {commit.is_merge && <MergeParents parents={commit.parent_shas} repoId={repoId} branch={branch} />}
             {actionError && <p className="text-xs text-prism-danger">{actionError}</p>}
             <Button size="sm" variant="outline" onClick={() => void regenerate()} disabled={regenerating}>
-              {regenerating ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Sparkles className="mr-1.5 h-3 w-3" />}Generate new version
+              {regenerating ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Sparkles className="mr-1.5 h-3 w-3" />}Explain Again
             </Button>
           </div>
         )}

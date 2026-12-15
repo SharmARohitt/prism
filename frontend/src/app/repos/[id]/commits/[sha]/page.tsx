@@ -11,6 +11,7 @@ import {
   Check,
   Clock3,
   Copy,
+  ExternalLink,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
@@ -84,18 +85,21 @@ export default function CommitDetailPage() {
     setErrorState({ key: requestKey, error: null });
     setViewedVersionState(null);
     try {
+      void api.getExplanationHistory(repoId, sha, branch)
+        .then((history) => {
+          if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
+            setVersionsState({ key: requestKey, items: history.items });
+          }
+        })
+        .catch(() => {
+          if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
+            setVersionsState({ key: requestKey, items: [] });
+          }
+        });
+
       const detail = await api.getCommitDetail(repoId, sha, branch);
       if (requestId !== commitRequestRef.current || requestKey !== requestKeyRef.current) return;
       setCommitState({ key: requestKey, commit: detail });
-      try {
-        const history = await api.getExplanationHistory(repoId, sha, branch);
-        if (requestId !== commitRequestRef.current || requestKey !== requestKeyRef.current) return;
-        setVersionsState({ key: requestKey, items: history.items });
-      } catch {
-        if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
-          setVersionsState({ key: requestKey, items: [] });
-        }
-      }
     } catch (e) {
       if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
         setCommitState(null);
@@ -240,7 +244,7 @@ export default function CommitDetailPage() {
     );
   }
 
-  const summary = viewedVersion?.summary ?? commit.explanation;
+  const summary = viewedVersion?.summary ?? explanation?.summary ?? commit.explanation;
   const model = viewedVersion?.model ?? commit.explanation_model;
   const originalGeneration = versions.length ? Math.min(...versions.map((version) => version.generation)) : null;
   const currentGeneration = commit.explanation_generation
@@ -255,7 +259,7 @@ export default function CommitDetailPage() {
   const architectureHref = `/repos/${repoId}/architecture?${architectureParams.toString()}`;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
+    <div className="mx-auto max-w-7xl space-y-3 px-4 py-6">
       <nav aria-label="Commit navigation" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-prism-text-muted" onClick={() => router.push(timelineHref)}>
           <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />Back to Timeline
@@ -265,17 +269,13 @@ export default function CommitDetailPage() {
           <span className="max-w-[28vw] truncate font-medium text-slate-300 sm:max-w-[220px]" title={repo?.full_name ?? "Repository"}>
             {repo?.full_name ?? "Repository"}
           </span>
-          <span aria-hidden="true" className="shrink-0 text-slate-600">/</span>
-          <span className="min-w-0 truncate text-slate-400" title={commit.message}>
-            {commit.message_headline || "Commit detail"}
-          </span>
         </div>
       </nav>
 
       <PageHeader
-        eyebrow="Commit intelligence"
-        title={commit.message_headline || "Commit detail"}
-        description="The recorded change, the behavior behind it, and the evidence a reviewer can inspect."
+        eyebrow="Original commit message"
+        title={<span className="break-words text-[16px] font-semibold leading-snug sm:text-[18px]">{commit.message.split(/\r?\n/, 1)[0] || commit.message_headline || "Commit message unavailable"}</span>}
+        description={`Committed by ${commit.author_name?.trim() || "Unknown author"}`}
         meta={
           <>
             {branch && <span className="prism-chip"><GitBranch className="h-3 w-3 text-prism-mint" />{branch}</span>}
@@ -287,11 +287,15 @@ export default function CommitDetailPage() {
         }
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void copySha()}>
-              {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}{copied ? "Copied" : "Copy SHA"}
-            </Button>
+            <span
+              className="inline-flex items-center gap-1.5 rounded border border-white/[0.07] bg-black/20 px-2 py-1.5"
+              title={`Full SHA: ${commit.sha}`}
+            >
+              <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-600">Short SHA</span>
+              <code className="font-mono text-[10px] text-slate-400">{shortSha(commit.sha)}</code>
+            </span>
             <Button size="sm" onClick={() => void regenerate()} disabled={regenerating}>
-              {regenerating ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}{regenerating ? "Analyzing…" : "Generate new version"}
+              {regenerating ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}{regenerating ? "Analyzing…" : "Explain Again"}
             </Button>
           </>
         }
@@ -299,40 +303,64 @@ export default function CommitDetailPage() {
 
       {actionError && <p className="rounded-lg border border-prism-danger/25 bg-prism-danger/[0.06] px-3 py-2 text-xs text-prism-danger">{actionError}</p>}
 
-      <Card className="overflow-hidden border-prism-mint/25">
+      <Card className="border-prism-mint/25">
         <CardContent className="pt-5">
-          <div className="flex items-center justify-between gap-3">
-            <p className="prism-eyebrow">In plain English</p>
-            {viewedVersion && (
-              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setViewedVersionState(null)}>
-                Viewing generation {viewedVersion.generation} · return to current
-              </Button>
+          <div>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[20px] font-semibold tracking-tight text-slate-50 sm:text-[22px]">
+                Engineering Intelligence
+              </h2>
+              {viewedVersion && (
+                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setViewedVersionState(null)}>
+                  Viewing generation {viewedVersion.generation} · return to current
+                </Button>
+              )}
+            </div>
+            <p className="mt-2 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-base leading-relaxed text-slate-100 sm:text-lg">
+              {summary || "Open the recorded source and exact patch below to inspect this change."}
+            </p>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/[0.06] pt-3 text-[10px] text-slate-500">
+            <span className="rounded border border-white/[0.07] bg-black/20 px-2 py-1">
+              {commit.files_changed_count} files
+            </span>
+            <span className="rounded border border-white/[0.07] bg-black/20 px-2 py-1">
+              +{commit.stats_additions} / -{commit.stats_deletions}
+            </span>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded border border-white/[0.07] bg-black/20 px-2 py-1">
+              <span className="shrink-0 font-semibold uppercase tracking-wide text-slate-600">Full SHA</span>
+              <code className="break-all font-mono text-slate-400">{commit.sha}</code>
+              <button
+                type="button"
+                onClick={() => void copySha()}
+                className="inline-flex shrink-0 items-center gap-1 text-slate-500 hover:text-prism-mint"
+                aria-label="Copy full commit SHA"
+              >
+                {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+            {commit.external_commit_url && (
+              <a
+                href={commit.external_commit_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200"
+              >
+                View Original Commit <ExternalLink className="h-3 w-3" />
+              </a>
             )}
           </div>
-          <p className="mt-3 text-[17px] leading-relaxed text-slate-100 sm:text-[19px]">
-            {summary || commit.message_headline || "Open the recorded source and exact patch below to inspect this change."}
-          </p>
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] pt-3 text-[11px] text-slate-500">
-            <span className="font-mono">{shortSha(sha)}</span>
-            <span>{commit.author_name}</span>
-            <span>+{commit.stats_additions} / -{commit.stats_deletions}</span>
-            <span>{commit.files_changed_count} files</span>
-            <span className="break-all font-mono text-[10px] text-slate-600">{sha}</span>
-          </div>
+          {explanation && (
+            <div className="mt-4 border-t border-white/[0.06] pt-4">
+              <CommitExplanation detail={explanation} model={model} className="min-w-0 break-words" />
+            </div>
+          )}
         </CardContent>
       </Card>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
         <div className="min-w-0 space-y-5">
-          {explanation ? (
-            <Card>
-              <CardHeader className="pb-3"><CardTitle>Explanation & behavior</CardTitle></CardHeader>
-              <CardContent><CommitExplanation detail={explanation} model={model} /></CardContent>
-            </Card>
-          ) : (
-            <Card><CardContent className="pt-5 text-sm leading-relaxed text-prism-text-muted">The summary above is based on the recorded commit. Use the source and exact patch below to inspect the implementation details.</CardContent></Card>
-          )}
-
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -436,7 +464,9 @@ export default function CommitDetailPage() {
                         {version.generation === currentGeneration && <Badge variant="success" className="text-[9px]">current</Badge>}
                         {version.generation === originalGeneration && <Badge variant="outline" className="text-[9px]">original</Badge>}
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{version.summary}</p>
+                      <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-slate-500">
+                        {version.summary}
+                      </p>
                       <p className="mt-1.5 text-[9px] text-slate-600">{formatDateTime(version.created_at)} · {version.model || version.analyzer_version}</p>
                       {version.branch_context && <p className="mt-0.5 font-mono text-[9px] text-slate-700">context: {version.branch_context}</p>}
                     </button>
