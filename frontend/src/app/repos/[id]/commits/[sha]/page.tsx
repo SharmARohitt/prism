@@ -58,6 +58,7 @@ export default function CommitDetailPage() {
 
   const [commitState, setCommitState] = useState<{ key: string; commit: CommitDetail } | null>(null);
   const [versionsState, setVersionsState] = useState<{ key: string; items: ExplanationVersion[] } | null>(null);
+  const [historyStatus, setHistoryStatus] = useState({ key: requestKey, loading: true, error: null as string | null });
   const [viewedVersionState, setViewedVersionState] = useState<{ key: string; version: ExplanationVersion } | null>(null);
   const [loadingState, setLoadingState] = useState({ key: requestKey, loading: true });
   const [errorState, setErrorState] = useState<{ key: string; error: string | null }>({ key: requestKey, error: null });
@@ -65,13 +66,17 @@ export default function CommitDetailPage() {
   const [sourceState, setSourceState] = useState<{ key: string; source: CommitSource } | null>(null);
   const [sourceStatus, setSourceStatus] = useState({ key: "", loading: false, error: null as string | null });
   const commitRequestRef = useRef(0);
+  const historyRequestRef = useRef(0);
   const sourceRequestRef = useRef(0);
   const actionRequestRef = useRef(0);
+  const autoRefreshKeyRef = useRef("");
   const requestKeyRef = useRef(requestKey);
   requestKeyRef.current = requestKey;
 
   const commit = commitState?.key === requestKey ? commitState.commit : null;
   const versions = versionsState?.key === requestKey ? versionsState.items : [];
+  const historyLoading = historyStatus.key === requestKey && historyStatus.loading;
+  const historyError = historyStatus.key === requestKey ? historyStatus.error : null;
   const viewedVersion = viewedVersionState?.key === requestKey ? viewedVersionState.version : null;
   const loading = loadingState.key === requestKey ? loadingState.loading : true;
   const error = errorState.key === requestKey ? errorState.error : null;
@@ -79,24 +84,34 @@ export default function CommitDetailPage() {
   const actionError = actionState.key === requestKey ? actionState.error : null;
   const copied = actionState.key === requestKey && actionState.copied;
 
+  const loadHistory = useCallback(async () => {
+    const requestId = ++historyRequestRef.current;
+    setHistoryStatus({ key: requestKey, loading: true, error: null });
+    try {
+      const history = await api.getExplanationHistory(repoId, sha, branch);
+      if (requestId === historyRequestRef.current && requestKey === requestKeyRef.current) {
+        setVersionsState({ key: requestKey, items: history.items });
+        setHistoryStatus({ key: requestKey, loading: false, error: null });
+      }
+    } catch (e) {
+      if (requestId === historyRequestRef.current && requestKey === requestKeyRef.current) {
+        setHistoryStatus({
+          key: requestKey,
+          loading: false,
+          error: e instanceof Error ? e.message : "Could not load explanation history.",
+        });
+      }
+    }
+  }, [repoId, sha, branch, requestKey]);
+
   const load = useCallback(async () => {
     const requestId = ++commitRequestRef.current;
     setLoadingState({ key: requestKey, loading: true });
     setErrorState({ key: requestKey, error: null });
     setViewedVersionState(null);
-    try {
-      void api.getExplanationHistory(repoId, sha, branch)
-        .then((history) => {
-          if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
-            setVersionsState({ key: requestKey, items: history.items });
-          }
-        })
-        .catch(() => {
-          if (requestId === commitRequestRef.current && requestKey === requestKeyRef.current) {
-            setVersionsState({ key: requestKey, items: [] });
-          }
-        });
+    void loadHistory();
 
+    try {
       const detail = await api.getCommitDetail(repoId, sha, branch);
       if (requestId !== commitRequestRef.current || requestKey !== requestKeyRef.current) return;
       setCommitState({ key: requestKey, commit: detail });
@@ -110,14 +125,63 @@ export default function CommitDetailPage() {
         setLoadingState({ key: requestKey, loading: false });
       }
     }
-  }, [repoId, sha, branch, requestKey]);
+  }, [repoId, sha, branch, requestKey, loadHistory]);
 
   useEffect(() => {
     void load();
     return () => {
       commitRequestRef.current += 1;
+      historyRequestRef.current += 1;
     };
   }, [load]);
+
+  useEffect(() => {
+    if (
+      loading
+      || !commit?.explanation_needs_refresh
+      || autoRefreshKeyRef.current === requestKey
+    ) {
+      return;
+    }
+
+    autoRefreshKeyRef.current = requestKey;
+    const requestId = ++actionRequestRef.current;
+    setActionState({ key: requestKey, regenerating: true, error: null, copied: false });
+    void api.explainCommit(repoId, sha, false, branch)
+      .then((generated) => {
+        if (requestId !== actionRequestRef.current || requestKey !== requestKeyRef.current) return;
+        setViewedVersionState(null);
+        setCommitState((current) => current?.key === requestKey
+          ? {
+              key: requestKey,
+              commit: {
+                ...current.commit,
+                explanation: generated.explanation,
+                explanation_model: generated.model,
+                explanation_analyzer_version: generated.analyzer_version,
+                explanation_fallback_reason: generated.fallback_reason,
+                explanation_detail: generated.detail,
+                explanation_generation: generated.generation,
+                explanation_needs_refresh: false,
+              },
+            }
+          : current);
+        void loadHistory();
+      })
+      .catch((e) => {
+        if (requestId === actionRequestRef.current && requestKey === requestKeyRef.current) {
+          setActionState((current) => ({
+            ...current,
+            error: e instanceof Error ? e.message : "Could not refresh the outdated explanation.",
+          }));
+        }
+      })
+      .finally(() => {
+        if (requestId === actionRequestRef.current && requestKey === requestKeyRef.current) {
+          setActionState((current) => ({ ...current, regenerating: false }));
+        }
+      });
+  }, [loading, commit?.explanation_needs_refresh, repoId, sha, branch, requestKey, loadHistory]);
 
   const sourceSelection = useMemo(() => {
     if (!commit) return null;
@@ -192,9 +256,25 @@ export default function CommitDetailPage() {
     const requestId = ++actionRequestRef.current;
     setActionState({ key: requestKey, regenerating: true, error: null, copied: false });
     try {
-      await api.explainCommit(repoId, sha, true, branch);
+      const generated = await api.explainCommit(repoId, sha, true, branch);
       if (requestId !== actionRequestRef.current || requestKey !== requestKeyRef.current) return;
-      await load();
+      setViewedVersionState(null);
+      setCommitState((current) => current?.key === requestKey
+        ? {
+            key: requestKey,
+            commit: {
+              ...current.commit,
+              explanation: generated.explanation,
+              explanation_model: generated.model,
+              explanation_analyzer_version: generated.analyzer_version,
+              explanation_fallback_reason: generated.fallback_reason,
+              explanation_detail: generated.detail,
+              explanation_generation: generated.generation,
+              explanation_needs_refresh: false,
+            },
+          }
+        : current);
+      void loadHistory();
     } catch (e) {
       if (requestId === actionRequestRef.current && requestKey === requestKeyRef.current) {
         setActionState((current) => ({ ...current, error: e instanceof Error ? e.message : "Could not generate a new explanation" }));
@@ -246,6 +326,10 @@ export default function CommitDetailPage() {
 
   const summary = viewedVersion?.summary ?? explanation?.summary ?? commit.explanation;
   const model = viewedVersion?.model ?? commit.explanation_model;
+  const fallbackReason = viewedVersion?.fallback_reason ?? commit.explanation_fallback_reason;
+  const fallbackNotice = fallbackReason
+    ? explanationFallbackMessage(fallbackReason)
+    : null;
   const originalGeneration = versions.length ? Math.min(...versions.map((version) => version.generation)) : null;
   const currentGeneration = commit.explanation_generation
     ?? versions.find((version) => version.is_current && version.branch_context === (branch ?? null))?.generation;
@@ -302,6 +386,7 @@ export default function CommitDetailPage() {
       />
 
       {actionError && <p className="rounded-lg border border-prism-danger/25 bg-prism-danger/[0.06] px-3 py-2 text-xs text-prism-danger">{actionError}</p>}
+      {fallbackNotice && <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.045] px-3 py-2 text-xs text-amber-200">{fallbackNotice}</p>}
 
       <Card className="border-prism-mint/25">
         <CardContent className="pt-5">
@@ -443,10 +528,22 @@ export default function CommitDetailPage() {
         <aside className="min-w-0 space-y-5">
           <Card>
             <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2"><History className="h-4 w-4 text-prism-mint" />Explanation history</CardTitle></CardHeader>
-            <CardContent>
-              {versions.length === 0 ? (
+            <CardContent className="space-y-2">
+              {historyLoading && versions.length === 0 && (
+                <p className="flex items-center gap-2 text-xs text-prism-text-muted">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />Loading explanation history…
+                </p>
+              )}
+              {historyError && (
+                <div role="alert" className="space-y-2 text-xs text-prism-danger">
+                  <p>Could not load explanation history: {historyError}</p>
+                  <Button variant="outline" size="sm" onClick={() => void loadHistory()}>Retry</Button>
+                </div>
+              )}
+              {!historyLoading && !historyError && versions.length === 0 && (
                 <p className="text-xs leading-relaxed text-prism-text-muted">No version history is available yet. New generations are appended; older results are retained.</p>
-              ) : (
+              )}
+              {versions.length > 0 && (
                 <div className="space-y-2">
                   {versions.map((version) => (
                     <button
@@ -533,6 +630,22 @@ function toStringList(value: unknown): string[] {
     }
     return [];
   });
+}
+
+function explanationFallbackMessage(reason?: string | null): string {
+  if (reason === "all_providers_unavailable") {
+    return "The configured AI model was unavailable, so this explanation uses the recorded commit evidence.";
+  }
+  if (reason === "llm_globally_disabled") {
+    return "AI explanations are disabled, so this explanation uses the recorded commit evidence.";
+  }
+  if (reason?.startsWith("model_output_rejected") || reason === "model_output_unusable") {
+    return "The model response did not pass the evidence checks, so this version uses the recorded commit evidence.";
+  }
+  if (reason === "model_request_failed") {
+    return "The model request failed, so this explanation uses the recorded commit evidence.";
+  }
+  return "No accepted model explanation is stored yet; this version uses the recorded commit evidence.";
 }
 
 function StringList({ title, items }: { title: string; items: string[] }) {

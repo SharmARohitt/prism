@@ -46,7 +46,7 @@ from prism.core.explanation_history import (
 from prism.core.git_mirror import GitMirror, is_safe_file_path
 from prism.core.provider_links import commit_external_url
 from prism.database import get_db
-from prism.llm.provider import StubProvider, get_available_provider
+from prism.llm.provider import StubProvider, get_available_provider, resolve_provider_selection
 from prism.models import (
     AnalysisJob,
     Branch,
@@ -316,9 +316,12 @@ async def explain_commit(
             "generation": version.generation,
             "context_hash": version.context_hash,
             "branch_context": version.branch_context,
+            "analyzer_version": version.analyzer_version,
+            "fallback_reason": version.fallback_reason,
         }
 
-    provider = await get_available_provider()
+    selection = await resolve_provider_selection()
+    provider = selection.provider
     branch_context = selected.name if selected else repo.selected_branch or repo.default_branch
     index_evidence = await gather_index_evidence(
         db, repo_id, commit_sha, facts.files
@@ -343,6 +346,19 @@ async def explain_commit(
             model=provider.model_name if used_llm else "deterministic",
             ctx=ctx,
             branch_context=selected.name if selected else None,
+            requested_provider=selection.requested_provider,
+            requested_model=selection.requested_model,
+            actual_provider=selection.actual_provider,
+            actual_model=selection.actual_model,
+            fallback_reason=(
+                (
+                    selection.fallback_reason
+                    or explanation.generation_fallback_reason
+                )
+                if not used_llm
+                else None
+            ),
+            generation_status="llm" if used_llm else "deterministic_fallback",
         )
     except Exception as exc:
         await db.rollback()
@@ -362,6 +378,8 @@ async def explain_commit(
         "generation": version.generation,
         "context_hash": version.context_hash,
         "branch_context": version.branch_context,
+        "analyzer_version": version.analyzer_version,
+        "fallback_reason": version.fallback_reason,
     }
 
 
@@ -631,6 +649,7 @@ async def commit_detail(
             "explanation": version.summary,
             "explanation_model": version.model or version.analyzer_version,
             "explanation_analyzer_version": version.analyzer_version,
+            "explanation_fallback_reason": version.fallback_reason,
             "explanation_detail": version.detail,
             "explanation_branch_context": version.branch_context,
             "explanation_fallback_to_canonical": bool(
@@ -657,6 +676,9 @@ async def commit_detail(
             for change in changes
         ],
         "explanation_generation": version.generation if version else None,
+        "explanation_needs_refresh": (
+            version is None or not is_current_stamp(version.analyzer_version)
+        ),
         "branch_context": {
             "name": selected_branch.name,
             "head_commit_sha": selected_branch.head_commit_sha,

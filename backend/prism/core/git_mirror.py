@@ -423,8 +423,24 @@ def _cut_lines(text: str, limit: int) -> str:
 
 
 def _patch_path(chunk: str) -> str:
-    match = re.search(r"^diff --git a/(.+?) b/(.+)$", chunk, re.MULTILINE)
+    match = re.search(r"^(?:diff --git )?a/(.+?) b/(.+)$", chunk, re.MULTILINE)
     return match.group(2) if match else "unknown"
+
+
+def _patch_priority(path: str) -> int:
+    lower = path.lower()
+    if re.search(r"(?:^|/)(?:tests?|__tests__|specs?)(?:/|$)", lower):
+        return 1
+    suffix = Path(path).suffix.lower()
+    if suffix in {
+        ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go",
+        ".rs", ".java", ".kt", ".kts", ".cs", ".cpp", ".c", ".h", ".hpp",
+        ".rb", ".php", ".swift", ".scala", ".sql",
+    }:
+        return 0
+    if suffix in {".md", ".mdx", ".rst", ".txt"}:
+        return 3
+    return 2
 
 
 def _trim_patch_bundle(
@@ -441,7 +457,8 @@ def _trim_patch_bundle(
     omitted: list[str] = []
     truncated: list[str] = []
     chunks = raw.split("diff --git ")[1:]
-    for chunk in chunks:
+    candidates: list[tuple[int, str, str]] = []
+    for index, chunk in enumerate(chunks):
         path = _patch_path(chunk)
         lower = chunk.lower()
         if any(marker in lower for marker in PATCH_SKIP):
@@ -450,19 +467,31 @@ def _trim_patch_bundle(
         if "binary files" in lower or "git binary patch" in lower:
             omitted.append(path)
             continue
-        if len(kept) >= max_files:
-            omitted.append(path)
-            continue
-        part = "diff --git " + chunk
-        if len(part) > max_chars_per_file:
+        candidates.append((_patch_priority(path), index, chunk))
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    selected = candidates[:max_files]
+    omitted.extend(_patch_path(chunk) for _, _, chunk in candidates[max_files:])
+    remaining_chars = max_chars
+    remaining_files = len(selected)
+    for _, _, chunk in selected:
+        path = _patch_path(chunk)
+        share = max(
+            0,
+            (remaining_chars - max(remaining_files - 1, 0)) // max(remaining_files, 1),
+        )
+        limit = min(max_chars_per_file, share)
+        prefix = "diff --git "
+        part = prefix + chunk
+        if len(part) > limit:
             truncated.append(path)
-        kept.append("diff --git " + _cut_lines(chunk, max_chars_per_file))
+            part = prefix + _cut_lines(chunk, max(0, limit - len(prefix)))
+        kept.append(part)
+        remaining_chars -= len(part)
+        remaining_files -= 1
 
     text = "\n".join(kept).strip()
     total_chars = len(text)
-    if len(text) > max_chars:
-        text = _cut_lines(text, max_chars)
-        truncated.append("[overall context budget]")
     return PatchBundle(
         text=text,
         omitted_files=omitted,

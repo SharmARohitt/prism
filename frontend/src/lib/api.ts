@@ -37,6 +37,7 @@ export async function apiFetch<T>(path: string, options?: RequestInit & { timeou
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...options,
+      credentials: options?.credentials ?? "include",
       headers,
       signal: controller.signal,
     });
@@ -462,7 +463,9 @@ export interface CommitItem {
   explanation: string | null;
   explanation_model: string | null;
   explanation_analyzer_version?: string | null;
+  explanation_fallback_reason?: string | null;
   explanation_detail?: Partial<CommitExplanationDetail> | null;
+  explanation_needs_refresh?: boolean;
   analysis_status: string | null;
   analysis_version: string | null;
   category: string;
@@ -509,6 +512,7 @@ export interface ExplanationVersion {
   detail: Partial<CommitExplanationDetail>;
   analyzer_version: string;
   model: string | null;
+  fallback_reason?: string | null;
   branch_context: string | null;
   context_hash: string;
   evidence: Array<Record<string, unknown>>;
@@ -832,8 +836,11 @@ export const api = {
       model: string | null;
       generation: number;
       context_hash: string;
+      analyzer_version: string;
+      fallback_reason: string | null;
     }>(
       `/api/repositories/${repoId}/commits/${encodeURIComponent(commitSha)}/explain${toQuery({ refresh, branch })}`,
+      { timeout: 330_000 },
     ),
 
   getActivityDigest: (repoId: string, refresh = false, branch?: string) =>

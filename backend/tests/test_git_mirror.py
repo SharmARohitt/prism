@@ -13,6 +13,7 @@ import pytest
 from prism.core.git_mirror import (
     ChangedFile,
     GitMirror,
+    _trim_patch_bundle,
     detect_language,
     compute_content_hash,
 )
@@ -40,6 +41,34 @@ class TestComputeContentHash:
 
     def test_different_inputs_different_hash(self):
         assert compute_content_hash("hello") != compute_content_hash("world")
+
+
+def test_patch_bundle_prioritizes_source_and_reports_real_paths():
+    raw = (
+        "diff --git a/data/contacts.json b/data/contacts.json\n"
+        "--- a/data/contacts.json\n+++ b/data/contacts.json\n"
+        + "".join(f'+  "contact-{index}": {{"region": "eu"}}\n' for index in range(80))
+        + "diff --git a/src/registry.py b/src/registry.py\n"
+        "--- a/src/registry.py\n+++ b/src/registry.py\n"
+        "@@ -1,2 +1,3 @@\n def load_contacts():\n+    return read_contacts()\n"
+        + "diff --git a/tests/test_registry.py b/tests/test_registry.py\n"
+        "--- a/tests/test_registry.py\n+++ b/tests/test_registry.py\n"
+        "@@ -1 +1,2 @@\n+def test_loads_contacts(): pass\n"
+    )
+
+    bundle = _trim_patch_bundle(
+        raw,
+        max_files=3,
+        max_chars_per_file=1000,
+        max_chars=1500,
+    )
+
+    assert "diff --git a/src/registry.py b/src/registry.py" in bundle.text
+    assert "diff --git a/tests/test_registry.py b/tests/test_registry.py" in bundle.text
+    assert "diff --git a/data/contacts.json b/data/contacts.json" in bundle.text
+    assert bundle.truncated_files == ["data/contacts.json"]
+    assert bundle.omitted_files == []
+    assert bundle.total_chars <= 1500
 
 
 class TestGitMirror:

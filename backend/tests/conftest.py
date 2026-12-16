@@ -24,6 +24,7 @@ os.environ["GIT_MIRROR_DIR"] = str(
     Path(tempfile.gettempdir()) / f"prism-test-mirrors-{os.getpid()}"
 )
 os.environ["OLLAMA_BASE_URL"] = "http://localhost:99999"  # Non-existent — tests use stub
+os.environ["AUTH_SESSION_SECRET"] = "test-session-secret-with-more-than-thirty-two-characters"
 os.environ["WEBHOOK_SECRET"] = "change-me-to-a-random-secret"
 os.environ["ALLOW_INSECURE_WEBHOOKS"] = "true"
 os.environ["LOG_LEVEL"] = "WARNING"
@@ -63,12 +64,18 @@ async def db_setup():
 @pytest_asyncio.fixture(scope="function")
 async def client(db_setup):
     """Create an HTTP test client."""
+    from prism.auth import SESSION_COOKIE_NAME, create_session_token
+
     app = create_app()
 
     # Start/stop lifespan
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            ac.cookies.set(
+                SESSION_COOKIE_NAME,
+                create_session_token("Test Admin", get_settings().auth_session_secret),
+            )
             yield ac
 
 

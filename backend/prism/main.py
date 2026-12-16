@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from prism import __version__
+from prism.auth import SESSION_COOKIE_NAME, verify_session_token
 from prism.api.routes import branches, commits, graph, health, mcp, repositories, settings as settings_routes, webhooks
 from prism.config import get_settings
 from prism.database import close_db, init_db
@@ -78,6 +80,36 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def require_authenticated_session(request: Request, call_next):
+        path = request.url.path
+        if (
+            request.method == "OPTIONS"
+            or path in {"/health", "/ready"}
+            or path == "/api/webhooks"
+            or path.startswith("/api/webhooks/")
+            or not path.startswith("/api/")
+        ):
+            return await call_next(request)
+
+        if len(settings.auth_session_secret) < 32:
+            return JSONResponse(
+                {"detail": "Authentication is not configured on the backend."},
+                status_code=503,
+            )
+
+        username = verify_session_token(
+            request.cookies.get(SESSION_COOKIE_NAME),
+            settings.auth_session_secret,
+        )
+        if username is None:
+            return JSONResponse(
+                {"detail": "Authentication required."},
+                status_code=401,
+            )
+        request.state.username = username
+        return await call_next(request)
 
     # Register routers
     app.include_router(health.router)

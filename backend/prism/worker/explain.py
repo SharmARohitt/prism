@@ -357,10 +357,13 @@ async def handle_explain_commits(job_data: dict) -> dict[str, Any]:
                     branch_context=None,
                     requested_provider=selection.requested_provider,
                     requested_model=selection.requested_model,
-                    actual_provider=selection.actual_provider if used_llm else "stub",
-                    actual_model=provider.model_name if used_llm else "deterministic",
+                    actual_provider=selection.actual_provider,
+                    actual_model=selection.actual_model,
                     fallback_reason=(
-                        selection.fallback_reason
+                        (
+                            selection.fallback_reason
+                            or detail.generation_fallback_reason
+                        )
                         if not used_llm
                         else None
                     ),

@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:3000"
 
     # ── Security ──
+    auth_session_secret: str = Field(default="", repr=False)
     webhook_secret: str = "change-me-to-a-random-secret"
     allow_insecure_webhooks: bool = False
 

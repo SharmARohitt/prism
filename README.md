@@ -38,7 +38,7 @@ python -m venv .venv
 pip install -r requirements.txt  # Production
 # or: pip install -r requirements-dev.txt  # Development
 
-cp ../.env.example ../.env
+cp ../.env.example .env
 # Edit .env with your settings
 
 .venv\Scripts\python.exe -m uvicorn prism.main:app --reload --host 127.0.0.1 --port 8000
@@ -49,10 +49,13 @@ cp ../.env.example ../.env
 ```bash
 cd frontend
 npm install
+cp .env.example .env.local
+# Set ADMIN_PASSWORD and use the same AUTH_SESSION_SECRET as backend/.env
 npm run dev
 ```
 
 Open `http://localhost:3000`. Next.js proxies `/api` to backend on port 8000.
+The single admin password is shared; any entered username is shown as that session's profile, not a separate account. Keep both environment files untracked and use a random session secret of at least 32 bytes.
 
 ### Verification
 

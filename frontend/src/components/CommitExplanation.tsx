@@ -140,9 +140,9 @@ export function CommitExplanation({
         </section>
       )}
 
-      {(detail.terms?.length ?? 0) > 0 && (
-        <details className="rounded-lg border border-white/[0.07] bg-black/15 p-3">
-          <summary className="cursor-pointer text-xs font-medium text-slate-400">Terms used in this explanation</summary>
+      <details className="rounded-lg border border-white/[0.07] bg-black/15 p-3">
+        <summary className="cursor-pointer text-xs font-medium text-slate-400">Terms used in this explanation</summary>
+        {(detail.terms?.length ?? 0) > 0 ? (
           <dl className="mt-2 space-y-1.5">
             {detail.terms?.map((term) => (
               <div key={term.term} className="text-xs leading-relaxed">
@@ -151,8 +151,10 @@ export function CommitExplanation({
               </div>
             ))}
           </dl>
-        </details>
-      )}
+        ) : (
+          <p className="mt-2 text-xs text-prism-text-muted">No technical terms need defining for this change.</p>
+        )}
+      </details>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/[0.06] pt-3 text-[10px] text-slate-600">
         <span className="flex items-center gap-1"><FileCheck2 className="h-3 w-3" />{detail.evidence || "Stored commit and code evidence"}</span>

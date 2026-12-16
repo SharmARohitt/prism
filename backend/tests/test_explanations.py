@@ -26,7 +26,9 @@ from prism.core.explainer import (
     context_for,
 )
 from prism.core.explanation import (
+    GlossaryTerm,
     _ModelOutput,
+    _detected_terms,
     _sanitise,
     build_detail_prompt,
     deterministic_detail,
@@ -184,12 +186,12 @@ async def test_complete_model_output_is_accepted_with_branch_context():
     assert "BRANCH CONTEXT: feature/payment-retry" in provider.prompts[0]
     assert "COMMIT AUTHOR:" in provider.prompts[0]
     assert "PARENT COMMIT(S): bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" in provider.prompts[0]
-    assert "trace the relevant data or request through the changed code" in provider.prompts[0]
+    assert "Use the diff, not filenames alone." in provider.prompts[0]
     assert "hop 0" not in provider.prompts[0]
 
 
 @pytest.mark.asyncio
-async def test_missing_behavior_fields_fall_back_instead_of_being_stamped_as_model_output():
+async def test_missing_optional_model_fields_use_recorded_evidence_without_retry():
     payload = _valid_output()
     payload.pop("old_behavior")
     payload.pop("how_it_works")
@@ -197,34 +199,27 @@ async def test_missing_behavior_fields_fall_back_instead_of_being_stamped_as_mod
 
     explanation, used_llm = await explain_detailed(_context(), provider)
 
-    assert not used_llm
+    assert used_llm
     assert explanation.old_behavior
     assert explanation.how_it_works
     assert "does not prove runtime behavior" in explanation.uncertainty
-    assert len(provider.prompts) == 2
+    assert len(provider.prompts) == 1
 
 
 def test_sanitise_bounds_new_fields_and_drops_unknown_paths():
     output = _ModelOutput.model_validate(_valid_output())
     output.breakdown[0].files = ["payments/service.py", "../../outside.py"]
-    output.triggers = ["same trigger", "same trigger", *[f"trigger {i}" for i in range(10)]]
-    output.inputs = [f"input {i}" for i in range(10)]
-    output.outputs = [f"output {i}" for i in range(10)]
-    output.tests = [f"test {i}" for i in range(10)]
-    output.security_questions = [f"question {i}" for i in range(10)]
-    output.affected_components = [f"component {i}" for i in range(12)]
-    output.how_it_works = "mechanism detail " * 300
+    output.terms = [
+        GlossaryTerm(term="Payment retries", meaning="Repeating a failed payment."),
+        GlossaryTerm(term="Idempotency", meaning="Repeating a request without a second effect."),
+    ]
 
     _sanitise(output, _facts())
 
     assert output.breakdown[0].files == ["payments/service.py"]
-    assert len(output.triggers) == 4
-    assert len(output.inputs) == 5
-    assert len(output.outputs) == 5
-    assert len(output.tests) == 6
-    assert len(output.security_questions) == 5
-    assert len(output.affected_components) == 8
-    assert len(output.how_it_works) == 900
+    assert output.terms == [
+        GlossaryTerm(term="Idempotency", meaning="Repeating a request without a second effect.")
+    ]
     assert rejection_reason(output, _facts()) is None
 
 
@@ -294,6 +289,105 @@ def test_offline_summary_avoids_generic_area_and_path_only_descriptions():
     assert "does not show how this change connects" in detail.summary
 
 
+@pytest.mark.asyncio
+async def test_json_record_explanation_uses_exact_changed_values_without_inventing_endpoint_behavior():
+    old_url = "https://www.peoplesearcher.com/optOut/name/landing"
+    new_url = "https://www.peoplesearcher.com/api/helper/optOutLight/search?type=removal"
+    facts = CommitFacts(
+        sha="d" * 40,
+        message="Point The People Searchers at its current removal page",
+        files=["src/data/more_brokers.json"],
+        additions=2,
+        deletions=2,
+    )
+    ctx = ChangeContext(
+        facts=facts,
+        has_diff=True,
+        patch=(
+            "diff --git a/src/data/more_brokers.json b/src/data/more_brokers.json\n"
+            "--- a/src/data/more_brokers.json\n"
+            "+++ b/src/data/more_brokers.json\n"
+            "@@ -1,5 +1,5 @@\n"
+            ' "ca-1396": {\n'
+            '  "name": "The People Searchers LLC",\n'
+            f'-  "rights_url": "{old_url}",\n'
+            f'+  "rights_url": "{new_url}",\n'
+            '  "checked": "2026-12-16",\n'
+            '-  "why": "California lists the opt-out page as an outdated address.",\n'
+            '+  "why": "The privacy policy names the Remove My Information page and Contact Us.",\n'
+            " }\n"
+        ),
+        changed_files=[
+            SimpleNamespace(
+                path="src/data/more_brokers.json",
+                status="modified",
+                additions=2,
+                deletions=2,
+            )
+        ],
+    )
+    provider = ScriptedProvider(_valid_output())
+
+    detail, used_llm = await explain_detailed(ctx, provider)
+    all_text = " ".join(
+        [
+            detail.summary,
+            detail.how_it_works,
+            *(point.change + " " + point.why for point in detail.breakdown),
+        ]
+    )
+
+    assert not used_llm
+    assert provider.prompts == []
+    assert old_url in all_text
+    assert new_url.split("?", 1)[0] in all_text
+    assert "search?[REDACTED]" in all_text
+    assert "search home page" not in all_text.casefold()
+    assert "does not show what the new endpoint displays" in detail.summary
+    assert "Remove My Information" in detail.summary
+    assert "Contact Us" in detail.summary
+    assert "mechanism: ." not in all_text.casefold()
+    assert detail.breakdown[0].area == "The People Searchers LLC record"
+    assert any(term.term == "JSON" for term in detail.terms)
+
+
+def test_json_record_additions_name_the_added_records_instead_of_using_generic_copy():
+    facts = CommitFacts(
+        sha="e" * 40,
+        message="Add EU broker contacts",
+        files=["src/data/brokers.json"],
+        additions=8,
+    )
+    ctx = ChangeContext(
+        facts=facts,
+        has_diff=True,
+        patch=(
+            "diff --git a/src/data/brokers.json b/src/data/brokers.json\n"
+            "--- /dev/null\n"
+            "+++ b/src/data/brokers.json\n"
+            "@@ -0,0 +1,8 @@\n"
+            "+{\n"
+            '+  "eu-example-one": {\n'
+            '+    "name": "Example Finance AB",\n'
+            '+    "website": "https://example-one.test"\n'
+            "+  },\n"
+            '+  "eu-example-two": {\n'
+            '+    "name": "Example Credit Oy",\n'
+            '+    "website": "https://example-two.test"\n'
+            "+  }\n"
+            "+}\n"
+        ),
+    )
+
+    detail = deterministic_detail(facts, ctx)
+
+    assert detail.summary.startswith("Adds 2 JSON records")
+    assert "Example Finance AB" in detail.summary
+    assert "Example Credit Oy" in detail.summary
+    assert "does not show how the application uses these records" in detail.summary
+    assert "behind the scenes" not in detail.summary
+
+
 def test_context_hash_tracks_snapshot_omissions_and_branch_context():
     ctx = _context()
     original = context_hash(ctx)
@@ -350,6 +444,45 @@ def test_prompt_marks_relationships_and_parser_limits_as_untrusted_evidence():
     assert "not proof of effectiveness" in prompt
     assert "schema.custom" in prompt
     assert "DIFF BUDGET: none reported" in prompt
+
+
+def test_prompt_does_not_leak_a_fixed_example_from_an_unrelated_change():
+    prompt = build_detail_prompt(_context()).casefold()
+
+    assert "on/off preference" not in prompt
+    assert "reading screen adds it under every image" not in prompt
+    assert "web address under images" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_short_model_summary_is_completed_from_its_specific_impact_in_one_call():
+    provider = ScriptedProvider({
+        "summary": "The JSON list now includes five broker contacts for European countries.",
+        "impact": "The test checks these contacts appear when European providers are selected.",
+        "terms": [{
+            "term": "JSON",
+            "meaning": "A text format for storing and exchanging structured data.",
+        }],
+    })
+
+    explanation, used_llm = await explain_detailed(_context(), provider)
+
+    assert used_llm
+    assert len(provider.prompts) == 1
+    assert explanation.summary.count(".") >= 2
+    assert "European providers are selected" in explanation.summary
+    assert any(term.term == "JSON" for term in explanation.terms)
+    assert explanation.breakdown
+    assert explanation.old_behavior
+
+
+def test_terms_are_selected_from_the_explanation_not_only_the_commit_note():
+    terms = _detected_terms(
+        _facts(),
+        "The JSON schema is returned by the API endpoint.",
+    )
+
+    assert [term.term for term in terms] == ["JSON", "Schema", "API", "Endpoint"]
 
 
 @pytest.mark.asyncio
@@ -669,13 +802,6 @@ def test_diff_evidence_reaches_breakdown_and_behavior_fields():
     "field",
     [
         "summary",
-        "impact",
-        "old_behavior",
-        "new_behavior",
-        "how_it_works",
-        "failure_behavior",
-        "breakdown.change",
-        "breakdown.why",
     ],
 )
 def test_empty_filler_is_rejected_in_every_explanation_field(field):
@@ -940,6 +1066,7 @@ async def test_commit_detail_returns_without_generating_missing_explanation(clie
     assert "retry temporary payment failures" in payload["explanation"]
     assert payload["explanation_model"] == "deterministic"
     assert payload["explanation_generation"] is None
+    assert payload["explanation_needs_refresh"] is True
     assert payload["explanation_detail"]["breakdown"]
 
     second = await client.get(f"/api/repositories/history-repo/commits/{sha}")
@@ -978,7 +1105,35 @@ async def test_commit_detail_serves_cached_outdated_explanation_without_regenera
     payload = response.json()
     assert payload["explanation"] == "Previously saved complete explanation."
     assert payload["explanation_generation"] == 1
+    assert payload["explanation_needs_refresh"] is True
     assert payload["explanation_detail"]["summary"] == "Previously saved complete explanation."
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_marks_current_explanation_as_fresh(client, db_setup):
+    sha = await _stored_explanation_commit()
+    ctx = ChangeContext(facts=CommitFacts(
+        sha=sha,
+        message="fix: retry temporary payment failures",
+        parent_shas=["b" * 40],
+        files=["payments/service.py"],
+    ))
+    async with get_session() as session:
+        await append_explanation(
+            session,
+            "history-repo",
+            sha,
+            summary="Current explanation.",
+            detail={"summary": "Current explanation.", "breakdown": []},
+            analyzer_version=DETERMINISTIC_STAMP,
+            model="deterministic",
+            ctx=ctx,
+        )
+
+    response = await client.get(f"/api/repositories/history-repo/commits/{sha}")
+
+    assert response.status_code == 200
+    assert response.json()["explanation_needs_refresh"] is False
 
 
 
@@ -1316,6 +1471,7 @@ async def test_commit_api_prefers_branch_explanation_and_filters_history(client,
             summary="Feature explanation", detail={"scope": "feature"},
             analyzer_version=DETERMINISTIC_STAMP, model="deterministic", ctx=ctx,
             branch_context="feature",
+            fallback_reason="model_output_rejected",
         )
         await append_explanation(
             session, "history-repo", sha,
@@ -1335,6 +1491,7 @@ async def test_commit_api_prefers_branch_explanation_and_filters_history(client,
     assert feature_detail.json()["explanation"] == "Feature explanation"
     assert feature_detail.json()["explanation_branch_context"] == "feature"
     assert feature_detail.json()["explanation_fallback_to_canonical"] is False
+    assert feature_detail.json()["explanation_fallback_reason"] == "model_output_rejected"
 
     master_detail = await client.get(
         f"/api/repositories/history-repo/commits/{sha}", params={"branch": "master"}
@@ -1350,6 +1507,7 @@ async def test_commit_api_prefers_branch_explanation_and_filters_history(client,
     assert cached.json()["cached"] is True
     assert cached.json()["branch_context"] == "feature"
     assert cached.json()["generation"] == feature.generation
+    assert cached.json()["fallback_reason"] == "model_output_rejected"
 
     history = await client.get(
         f"/api/repositories/history-repo/commits/{sha}/explanations", params={"branch": "feature"}
@@ -1357,6 +1515,7 @@ async def test_commit_api_prefers_branch_explanation_and_filters_history(client,
     assert history.status_code == 200
     assert history.json()["branch"] == "feature"
     assert [item["id"] for item in history.json()["items"]] == [feature.id, canonical.id]
+    assert history.json()["items"][0]["fallback_reason"] == "model_output_rejected"
 
     for endpoint in ("", "/explain", "/explanations"):
         response = await client.get(

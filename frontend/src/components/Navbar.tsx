@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import {
   Clock3,
   GitFork,
@@ -16,10 +17,44 @@ import { useRepository } from "./RepositoryContext";
 
 export function Navbar() {
   const pathname = usePathname();
+  const router = useRouter();
   const repoMatch = pathname.match(/^\/repos\/([^/]+)/);
   const repoId = repoMatch?.[1];
   const { error, selectedBranch } = useRepository();
   const branchQuery = selectedBranch ? `?branch=${encodeURIComponent(selectedBranch)}` : "";
+  const [username, setUsername] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/auth", { cache: "no-store", credentials: "same-origin" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the signed-in profile.");
+        const session = await response.json() as { username: string };
+        if (active) setUsername(session.username);
+      })
+      .catch(() => {
+        if (active) setAuthError("Profile unavailable");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const signOut = async () => {
+    setAuthError(null);
+    try {
+      const response = await fetch("/auth", {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!response.ok) throw new Error("Sign-out failed.");
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      setAuthError("Sign-out failed");
+    }
+  };
 
   return (
     <nav className="sticky top-0 z-50 border-b border-[var(--border-soft)] bg-white">
@@ -69,15 +104,33 @@ export function Navbar() {
           </>
         )}
 
-        <Link
-          href="/"
-          className="group flex shrink-0 items-center gap-2 rounded-md border border-[var(--border-soft)] bg-white px-3 py-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-dark)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
-        >
-          <Waypoints className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">All repositories</span>
-          <span className="sm:hidden">Repos</span>
-        </Link>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div className="flex items-center gap-2 rounded-md border border-[var(--border-soft)] bg-white px-2.5 py-1.5">
+            <span className="grid h-6 w-6 place-items-center rounded-full bg-red-50 text-[10px] font-bold uppercase text-red-700">
+              {username?.slice(0, 1) ?? "?"}
+            </span>
+            <span className="max-w-28 truncate text-[11px] font-medium text-[var(--text-primary)]" title={username ?? undefined}>
+              {username ?? authError ?? "Account"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="text-[10px] font-semibold text-[var(--text-muted)] hover:text-red-700"
+            >
+              Sign out
+            </button>
+          </div>
+          <Link
+            href="/"
+            className="group flex shrink-0 items-center gap-2 rounded-md border border-[var(--border-soft)] bg-white px-3 py-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-dark)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
+          >
+            <Waypoints className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">All repositories</span>
+            <span className="sm:hidden">Repos</span>
+          </Link>
+        </div>
       </div>
+      {authError && <p className="px-4 pb-1 text-right text-[10px] text-prism-danger">{authError}</p>}
     </nav>
   );
 }

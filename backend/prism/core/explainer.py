@@ -25,6 +25,7 @@ output (summary + point-by-point breakdown) is built in
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -39,7 +40,7 @@ logger = get_logger("prism.explainer")
 # version of the wording it used. The version suffix is load-bearing — bumping
 # EXPLAIN_VERSION makes the background pass re-describe cached commits, so a
 # wording or prompt fix reaches old history instead of freezing.
-EXPLAIN_VERSION = 18
+EXPLAIN_VERSION = 19
 DETERMINISTIC_STAMP = f"deterministic@v{EXPLAIN_VERSION}"
 
 # A change this big is worth flagging to a reader who cannot judge it by eye.
@@ -587,6 +588,22 @@ _WORD_LABELS = {
 
 
 @dataclass(frozen=True)
+class DataFieldChange:
+    record_id: str
+    record_name: str | None
+    field: str
+    old_value: str
+    new_value: str
+
+
+@dataclass(frozen=True)
+class DataRecordChange:
+    record_id: str
+    record_name: str | None
+    added: bool
+
+
+@dataclass(frozen=True)
 class DiffCodeEvidence:
     path: str
     added_functions: tuple[str, ...] = ()
@@ -595,6 +612,8 @@ class DiffCodeEvidence:
     added_checks: tuple[str, ...] = ()
     removed_checks: tuple[str, ...] = ()
     added_prose: tuple[str, ...] = ()
+    data_changes: tuple[DataFieldChange, ...] = ()
+    data_records: tuple[DataRecordChange, ...] = ()
     additions: int = 0
     deletions: int = 0
 
@@ -630,6 +649,13 @@ def diff_code_evidence(ctx: ChangeContext | None) -> dict[str, DiffCodeEvidence]
     added_checks: list[str] = []
     removed_checks: list[str] = []
     added_prose: list[str] = []
+    data_removed: dict[tuple[str, str], str] = {}
+    data_added: dict[tuple[str, str], str] = {}
+    data_record_names: dict[str, str] = {}
+    data_removed_record_names: dict[str, str] = {}
+    data_added_records: set[str] = set()
+    data_removed_records: set[str] = set()
+    data_record_id: str | None = None
     prose_lines: list[str] = []
     additions = 0
     deletions = 0
@@ -645,6 +671,32 @@ def diff_code_evidence(ctx: ChangeContext | None) -> dict[str, DiffCodeEvidence]
     def finish() -> None:
         flush_prose()
         if current:
+            data_changes = tuple(
+                DataFieldChange(
+                    record_id=record_id,
+                    record_name=data_record_names.get(record_id),
+                    field=field_name,
+                    old_value=old_value,
+                    new_value=data_added[(record_id, field_name)],
+                )
+                for (record_id, field_name), old_value in data_removed.items()
+                if (record_id, field_name) in data_added
+                and data_added[(record_id, field_name)] != old_value
+            )
+            data_records = tuple(
+                [
+                    DataRecordChange(record_id, data_record_names.get(record_id), True)
+                    for record_id in sorted(data_added_records)
+                ]
+                + [
+                    DataRecordChange(
+                        record_id,
+                        data_removed_record_names.get(record_id),
+                        False,
+                    )
+                    for record_id in sorted(data_removed_records)
+                ]
+            )
             evidence[current] = DiffCodeEvidence(
                 path=current,
                 added_functions=_unique(added_functions),
@@ -653,6 +705,8 @@ def diff_code_evidence(ctx: ChangeContext | None) -> dict[str, DiffCodeEvidence]
                 added_checks=_unique(added_checks),
                 removed_checks=_unique(removed_checks),
                 added_prose=_unique(added_prose, 4),
+                data_changes=data_changes[:12],
+                data_records=data_records[:20],
                 additions=additions,
                 deletions=deletions,
             )
@@ -668,6 +722,13 @@ def diff_code_evidence(ctx: ChangeContext | None) -> dict[str, DiffCodeEvidence]
             added_checks = []
             removed_checks = []
             added_prose = []
+            data_removed = {}
+            data_added = {}
+            data_record_names = {}
+            data_removed_record_names = {}
+            data_added_records = set()
+            data_removed_records = set()
+            data_record_id = None
             prose_lines = []
             additions = 0
             deletions = 0
@@ -682,10 +743,39 @@ def diff_code_evidence(ctx: ChangeContext | None) -> dict[str, DiffCodeEvidence]
             continue
         if line.startswith("@@"):
             flush_prose()
+            data_record_id = None
             match = _FUNCTION_RE.search(line)
             if match:
                 touched_functions.append(next(group for group in match.groups() if group))
             continue
+        if current.lower().endswith(".json") and line.startswith((" ", "+", "-")):
+            marker = line[0]
+            content = line[1:].strip()
+            record_match = re.fullmatch(r'"([^"]+)"\s*:\s*\{\s*', content)
+            if record_match:
+                data_record_id = record_match.group(1)
+                if marker == "+":
+                    data_added_records.add(data_record_id)
+                elif marker == "-":
+                    data_removed_records.add(data_record_id)
+            elif data_record_id:
+                try:
+                    values = json.loads("{" + content.rstrip(",") + "}")
+                except (json.JSONDecodeError, TypeError):
+                    values = {}
+                if isinstance(values, dict) and len(values) == 1:
+                    field_name, value = next(iter(values.items()))
+                    if isinstance(value, (str, int, float, bool)) or value is None:
+                        rendered = value if isinstance(value, str) else json.dumps(value)
+                        if field_name == "name":
+                            if marker == "-":
+                                data_removed_record_names[data_record_id] = rendered
+                            else:
+                                data_record_names[data_record_id] = rendered
+                        elif marker == "-":
+                            data_removed[(data_record_id, field_name)] = rendered
+                        elif marker == "+":
+                            data_added[(data_record_id, field_name)] = rendered
         if line.startswith("+"):
             additions += 1
             content = line[1:].strip()
@@ -828,6 +918,20 @@ def _prose_observations(item: DiffCodeEvidence) -> tuple[str, ...]:
 
 
 def _diff_observation(item: DiffCodeEvidence) -> str:
+    if item.data_changes:
+        change = item.data_changes[0]
+        record = change.record_name or change.record_id
+        field_name = _friendly_identifier(change.field)
+        old_value = redact_sensitive_text(change.old_value)
+        new_value = redact_sensitive_text(change.new_value)
+        return (
+            f"updates {field_name} for {record} from {old_value} to {new_value}"
+        )
+    if item.data_records:
+        record = item.data_records[0]
+        name = redact_sensitive_text(record.record_name or record.record_id)
+        action = "adds" if record.added else "removes"
+        return f"{action} the {name} JSON record"
     prose = _prose_observations(item)
     if prose:
         return prose[0]

@@ -53,6 +53,7 @@ def version_dict(version: ExplanationVersion) -> dict[str, Any]:
         "detail": version.detail or {},
         "analyzer_version": version.analyzer_version,
         "model": version.model,
+        "fallback_reason": version.fallback_reason,
         "branch_context": version.branch_context,
         "context_hash": version.context_hash,
         "evidence": version.evidence or [],
